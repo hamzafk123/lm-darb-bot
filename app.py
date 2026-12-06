@@ -21,10 +21,10 @@ from flask import Flask, request
 from openpyxl import load_workbook
 
 # ---------- الإعدادات (كتحطّهم فـ Environment ديال Render) ----------
-WHATSAPP_TOKEN = os.environ["WHATSAPP_TOKEN"]
-PHONE_NUMBER_ID = os.environ["PHONE_NUMBER_ID"]
-VERIFY_TOKEN = os.environ["VERIFY_TOKEN"]
-ANTHROPIC_API_KEY = os.environ["ANTHROPIC_API_KEY"]
+WHATSAPP_TOKEN = os.environ.get("WHATSAPP_TOKEN", "")
+PHONE_NUMBER_ID = os.environ.get("PHONE_NUMBER_ID", "")
+VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "")
+ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
 GRAPH_VERSION = os.environ.get("GRAPH_VERSION", "v21.0")
 # النمر اللي عندهم الحق يستعملو البوت، مفرّقين بفاصلة، بلا + (مثلاً 2126XXXXXXXX)
@@ -38,7 +38,7 @@ TRANSFERS_PATH = os.path.join(DATA_DIR, "transferts.xlsx")
 DEFAULT_INV = os.path.join(os.path.dirname(__file__), "templates", "INV.xlsx")
 
 app = Flask(__name__)
-claude = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+claude = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY or "missing")
 _seen_ids = set()
 _lock = threading.Lock()
 
@@ -301,7 +301,7 @@ def handle_message(msg):
 # ---------- Webhook ----------
 @app.get("/webhook")
 def verify():
-    if request.args.get("hub.mode") == "subscribe" and request.args.get("hub.verify_token") == VERIFY_TOKEN:
+    if VERIFY_TOKEN and request.args.get("hub.mode") == "subscribe" and request.args.get("hub.verify_token") == VERIFY_TOKEN:
         return request.args.get("hub.challenge", ""), 200
     return "forbidden", 403
 
@@ -322,6 +322,10 @@ def incoming():
 
 @app.get("/")
 def health():
+    missing = [k for k, v in {"WHATSAPP_TOKEN": WHATSAPP_TOKEN, "PHONE_NUMBER_ID": PHONE_NUMBER_ID,
+                               "VERIFY_TOKEN": VERIFY_TOKEN, "ANTHROPIC_API_KEY": ANTHROPIC_API_KEY}.items() if not v]
+    if missing:
+        return "LM DARB bot خدام ✅ ولكن ناقصين: " + ", ".join(missing)
     return "LM DARB bot خدام ✅"
 
 
