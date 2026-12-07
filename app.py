@@ -416,7 +416,7 @@ def read_count_photo(img_bytes, mime, product_names):
         "إلا كان مكتوب التاريخ فالورقة، عطيه فـ date بشكل DD/MM/YYYY (إلا ما كانش، null).\n"
         '{"counts": {"<السمية من اللائحة>": <رقم>}, "unclear": ["<السمية>"], "unmatched": ["<كيفما مكتوبة فالتصويرة>"], '
         '"date": "<DD/MM/YYYY ولا null>"}'
-    )
+    ) + rules_block()
     return ask_json([
         {"type": "image", "source": {"type": "base64", "media_type": mime or "image/jpeg",
                                      "data": base64.b64encode(img_bytes).decode()}},
@@ -440,7 +440,7 @@ def read_transfers(product_names, store_names=()):
         + ". إلا ما كانش، حط null.\n"
         "ما تجمعش الأرقام، عطيني كل سطر بوحدو. جاوب غير بـ JSON:\n"
         '{"lines": [{"item": "...", "qty": <رقم>, "inv_name": "<من اللائحة ولا null>", "multiplier": 1, "store": "<ولا null>"}]}'
-    )
+    ) + rules_block()
     return ask_json([{"type": "text", "text": prompt}]).get("lines", [])
 
 
@@ -453,7 +453,7 @@ def to_num(v):
 
 
 def fmt(x):
-    return str(int(x)) if float(x).is_integer() else f"{x:.2f}"
+    return str(int(x)) if float(x).is_integer() else f"{x:.2f}".rstrip("0").rstrip(".")
 
 
 DATE_RE = re.compile(r"(\d{1,2})\s*[/.\-]\s*(\d{1,2})\s*[/.\-]\s*(\d{2,4})")
@@ -525,6 +525,9 @@ def process_inventory(img_bytes, mime, store_names=()):
         q = to_num(ln.get("qty"))
         if inv in row_of and q:
             added[inv] = added.get(inv, 0) + q * (to_num(ln.get("multiplier")) or 1)
+    for inv, q in transfers_net().items():  # الترانسفيرات المسجلين بالهضرة
+        if inv in row_of:
+            added[inv] = added.get(inv, 0) + q
 
     filled = 0
     for n, r in row_of.items():
@@ -607,6 +610,12 @@ def on_image(ch, data, mime):
     file_bytes, summary, owed, record = process_inventory(data, mime)
     if file_bytes:
         fname = f"INV_LM_DARB_LE_{(LAST_DATE or datetime.now()):%d_%m}.xlsx"
+        try:
+            extra = smart_checks(record, LAST_DATE or datetime.now())
+            if extra:
+                summary += "\n\n" + extra
+        except Exception:  # noqa: BLE001
+            app.logger.exception("smart_checks")
         persist_file("dernier", fname, file_bytes)
         ch.document(file_bytes, fname)
         if db.enabled() and record:
@@ -701,12 +710,272 @@ def history_context(n=8):
     return "=== تاريخ الإنفونتير (STOCK PHYSIQUE، من القديم للجديد) ===\n" + head + "\n" + "\n".join(rows)
 
 
+
+# ---------- الذكاء: القواعد، الترانسفيرات بالهضرة، الحد الأدنى، الاستهلاك، كشف المشاكل ----------
+_mem = {}  # إلا ما كانتش داتا بيز
+
+
+def kv(k, default=None):
+    if db.enabled():
+        try:
+            v = db.kv_get(k, None)
+            return default if v is None else v
+        except Exception:  # noqa: BLE001
+            app.logger.exception("db kv_get")
+    return _mem.get(k, default)
+
+
+def kv_put(k, v):
+    _mem[k] = v
+    if db.enabled():
+        try:
+            db.kv_set(k, v)
+        except Exception:  # noqa: BLE001
+            app.logger.exception("db kv_set")
+
+
+def rules_block():
+    rules = kv("rules", []) or []
+    if not rules:
+        return ""
+    return ("\n\nقواعد خاصة علمهم ليك المستعمل (طبقهم ديما، وهوما أولى من أي حاجة أخرى):\n"
+            + "\n".join(f"{i}. {r}" for i, r in enumerate(rules, 1)) + "\n")
+
+
+def rule_tool(inp):
+    rules = list(kv("rules", []) or [])
+    act = inp.get("action")
+    if act == "add" and inp.get("rule"):
+        rules.append(inp["rule"].strip())
+        kv_put("rules", rules)
+        return f"تحفظات القاعدة رقم {len(rules)}."
+    if act == "remove":
+        i = int(inp.get("number") or 0)
+        if 1 <= i <= len(rules):
+            r = rules.pop(i - 1)
+            kv_put("rules", rules)
+            return f"تحيدات: {r}"
+        return "ما لقيتش هاد الرقم."
+    return "\n".join(f"{i}. {r}" for i, r in enumerate(rules, 1)) or "حتى قاعدة."
+
+
+def manual_transfers():
+    return kv("manual_transfers", []) or []
+
+
+def transfer_tool(inp):
+    q = to_num(inp.get("qty"))
+    if not q or not inp.get("item"):
+        return "خاص السلعة والكمية."
+    sign = -1 if inp.get("direction") == "back" else 1
+    t = {"date": datetime.now().strftime("%d/%m/%Y"), "item": inp["item"], "inv_name": inp.get("inv_name"),
+         "qty": sign * abs(q), "store": inp.get("store") or ""}
+    lst = manual_transfers() + [t]
+    kv_put("manual_transfers", lst)
+    word = "رجعات" if sign < 0 else "تصيفطات"
+    return f"تسجل: {word} {fmt(abs(q))} {inp['item']}" + (f" ({t['store']})" if t["store"] else "")
+
+
+def transfers_net():
+    """الكمية اللي باقية عند المحلات لكل سلعة (من الترانسفيرات المسجلين بالهضرة)."""
+    net = {}
+    for t in manual_transfers():
+        if t.get("inv_name"):
+            net[t["inv_name"]] = net.get(t["inv_name"], 0) + (to_num(t.get("qty")) or 0)
+    return {k: v for k, v in net.items() if v}
+
+
+def min_tool(inp):
+    mins = dict(kv("minimums", {}) or {})
+    item = inp.get("inv_name") or inp.get("item")
+    if not item:
+        return "خاص السلعة."
+    m = to_num(inp.get("minimum"))
+    if m is None:
+        mins.pop(item, None)
+        kv_put("minimums", mins)
+        return f"تحيد الحد الأدنى ديال {item}."
+    mins[item] = m
+    kv_put("minimums", mins)
+    return f"الحد الأدنى ديال {item} ولا {fmt(m)}."
+
+
+def _d(s):
+    s = str(s or "")
+    for f in ("%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(s[:10], f)
+        except ValueError:
+            pass
+    return parse_date(s)
+
+
+def _entries_between(start, end):
+    """السلعة اللي دخلات (من سجل PDF) بين جوج تواريخ: start < date <= end."""
+    tot = {}
+    try:
+        rows = load_entrees()
+    except Exception:  # noqa: BLE001
+        rows = []
+    for r in rows:
+        d, n, q = _d(r.get("Date")), r.get("Article INV"), to_num(r.get("Quantité"))
+        if d and n and q and start < d <= end:
+            tot[n] = tot.get(n, 0) + q
+    return tot
+
+
+def _inventories():
+    if not db.enabled():
+        return []
+    try:
+        invs = db.recent_inventories(120)
+    except Exception:  # noqa: BLE001
+        app.logger.exception("db inventories")
+        return []
+    out = [(_d(d), m) for _, d, _, m in invs if _d(d)]
+    out.sort(key=lambda x: x[0])
+    # إلا كانو جوج فنفس النهار، نخليو غير الأخير
+    dedup = {}
+    for d, m in out:
+        dedup[d] = m
+    return sorted(dedup.items())
+
+
+def consumption(days=7, item=None):
+    """الاستهلاك = الستوك ديال البداية + اللي دخل − الستوك ديال اللخر."""
+    invs = _inventories()
+    if len(invs) < 2:
+        return "خاصني على الأقل جوج إنفونتيرات محفوظين باش نحسب الاستهلاك."
+    end_d, end_m = invs[-1]
+    limit = end_d.toordinal() - days
+    start = [x for x in invs[:-1] if x[0].toordinal() >= limit] or [invs[-2]]
+    start_d, start_m = start[0]
+    n_days = max(1, (end_d - start_d).days)
+    ent = _entries_between(start_d, end_d)
+    rows = []
+    for n in sorted(set(start_m) | set(end_m)):
+        if item and norm(item) not in norm(n):
+            continue
+        a, b = start_m.get(n), end_m.get(n)
+        if a is None or b is None:
+            continue
+        used = a + ent.get(n, 0) - b
+        rows.append((used, n, a, ent.get(n, 0), b))
+    if not rows:
+        return "ما لقيتش هاد السلعة فالتاريخ."
+    rows.sort(reverse=True)
+    head = f"الاستهلاك من {start_d:%d/%m} حتى {end_d:%d/%m} ({n_days} يام):"
+    return head + "\n" + "\n".join(
+        f"- {n}: {fmt(u)} (≈{fmt(round(u / n_days, 1))}/نهار) = {fmt(a)} + دخل {fmt(e)} − باقي {fmt(b)}"
+        for u, n, a, e, b in rows[:40])
+
+
+def smart_checks(record, when):
+    """من بعد كل إنفونتير: الحد الأدنى + الاستهلاك اللي ماشي عادي."""
+    now = {n: p for n, _, _, p in record}
+    out = []
+    mins = kv("minimums", {}) or {}
+    low = [(n, now[n], m) for n, m in mins.items() if n in now and now[n] < m]
+    if low:
+        out.append("🛒 خاص تطلب (تحت الحد الأدنى):")
+        out += [f"- {n}: باقي {fmt(p)} (الحد {fmt(m)})" for n, p, m in low]
+    invs = [x for x in _inventories() if x[0].date() < when.date()]
+    if invs:
+        prev_d, prev = invs[-1]
+        days = max(1, (when - prev_d).days)
+        ent = _entries_between(prev_d, when)
+        # الاستهلاك العادي فالنهار من الإنفونتيرات اللي قبل
+        typical = {}
+        for (d1, m1), (d2, m2) in zip(invs, invs[1:]):
+            e = _entries_between(d1, d2)
+            nd = max(1, (d2 - d1).days)
+            for n in m1:
+                if n in m2:
+                    u = (m1[n] + e.get(n, 0) - m2[n]) / nd
+                    if u >= 0:
+                        typical.setdefault(n, []).append(u)
+        warn, gained = [], []
+        for n, p in now.items():
+            if n not in prev:
+                continue
+            used = prev[n] + ent.get(n, 0) - p
+            if used <= -3:
+                gained.append(f"- {n}: كان {fmt(prev[n])} وولا {fmt(p)} (+{fmt(-used)}) بلا ما يدخل")
+            t = typical.get(n)
+            if t:
+                avg = sum(t) / len(t)
+                if used >= 3 and used > 2 * avg * days + 2:
+                    warn.append(f"- {n}: تصرف {fmt(used)} ف {days} يام، والعادة ≈{fmt(round(avg * days, 1))}")
+        if warn:
+            out.append("⚠️ رد البال، تصرف كثر من العادة:")
+            out += warn
+        if gained:
+            out.append("❔ زادو بلا ما يبان شي دخول (ممكن ناقص PDF ديال السلعة اللي دخلات، ولا غلطة فالعدان):")
+            out += gained
+    return "\n".join(out)
+
+
+def smart_context():
+    parts = []
+    mins = kv("minimums", {}) or {}
+    if mins:
+        parts.append("=== الحد الأدنى ===\n" + "\n".join(f"{n}: {fmt(m)}" for n, m in mins.items()))
+    mt = manual_transfers()
+    if mt:
+        parts.append("=== ترانسفيرات مسجلين بالهضرة (السالب = رجع) ===\n" + "\n".join(
+            f"{t['date']} | {t['item']} ({t.get('inv_name') or '?'}) | {fmt(to_num(t['qty']) or 0)} | {t.get('store')}"
+            for t in mt[-60:]))
+    return ("\n\n" + "\n\n".join(parts)) if parts else ""
+
+
+RULE_TOOL = {
+    "name": "manage_rule",
+    "description": ("يحفظ (add) ولا يحيد (remove بالرقم) ولا يعرض (list) قاعدة علمها المستعمل للبوت، بحال: "
+                    "«Pollo Parmigiana راه POLLO»، «ما تحسبش VISA»، «PLATEAU = 12 PATON». "
+                    "استعملو ملي المستعمل كيقول ليك تعقل على شي حاجة ولا تعلم شي قاعدة."),
+    "input_schema": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["add", "remove", "list"]},
+        "rule": {"type": "string", "description": "القاعدة واضحة وكاملة"},
+        "number": {"type": "integer"}}, "required": ["action"]},
+}
+
+TRANSFER_TOOL = {
+    "name": "record_transfer",
+    "description": ("يسجل سلعة تصيفطات لشي محل ديال LM (direction=out) ولا رجعات منو (direction=back). "
+                    "inv_name = السمية بالضبط كيفما فالـ INV. هاد الكميات كتزاد لـ STOCK PHYSIQUE فالإنفونتير الجاي."),
+    "input_schema": {"type": "object", "properties": {
+        "item": {"type": "string"}, "inv_name": {"type": "string"},
+        "qty": {"type": "number"}, "store": {"type": "string"},
+        "direction": {"type": "string", "enum": ["out", "back"]}},
+        "required": ["item", "qty", "direction"]},
+}
+
+MIN_TOOL = {
+    "name": "set_minimum",
+    "description": ("يحط الحد الأدنى ديال شي سلعة (inv_name بالضبط كيفما فالـ INV). minimum=null كيحيدو. "
+                    "ملي الستوك كينزل تحتو، البوت كيقول خاص تطلب."),
+    "input_schema": {"type": "object", "properties": {
+        "inv_name": {"type": "string"}, "minimum": {"type": ["number", "null"]}}, "required": ["inv_name"]},
+}
+
+CONSUMPTION_TOOL = {
+    "name": "consumption",
+    "description": ("كيحسب بالضبط الاستهلاك من تاريخ الإنفونتيرات والسلعة اللي دخلات. "
+                    "استعملو ديما لأسئلة «شحال تصرف / نقص / كنستهلكو»، وما تحسبش بيدك."),
+    "input_schema": {"type": "object", "properties": {
+        "days": {"type": "integer", "description": "شحال من نهار (الافتراضي 7)"},
+        "item": {"type": "string", "description": "سلعة وحدة (اختياري)"}}},
+}
+
 CHAT_SYSTEM = (
     "نتا المساعد ديال الستوك ديال مطعم LM DARB (Little Mamma). كتهضر بالدارجة المغربية، "
     "قصير وواضح، بحال صاحب فالخدمة. كتجاوب على الأسئلة على السلعة، الإنفونتير، الديكالاج، السلعة اللي دخلات (Entrées)، "
     "والترانسفيرات للبوانات الأخرين ديال LM، غير من الداتا اللي عندك تحت. إلا ما كانتش المعلومة، "
     "قول ما عنديهاش وقول شنو يصيفط (فيشي INV، Suivi transferts، ولا تصويرة الورقة). "
-    "عندك حتى تاريخ الإنفونتيرات اللي فاتو: استعملو للاستهلاك والتطور (مثلا شحال نقص POLLO هاد السيمانة). "
+    "عندك حتى تاريخ الإنفونتيرات اللي فاتو. لأسئلة الاستهلاك استعمل الأداة consumption (ما تحسبش بيدك). "
+    "إلا قال ليك تعقل على شي حاجة ولا علمك قاعدة، حفظها بـ manage_rule. "
+    "إلا قال ليك صيفطنا ولا رجعات شي سلعة لشي محل، سجلها بـ record_transfer. "
+    "إلا عطاك الحد الأدنى ديال شي سلعة، استعمل set_minimum. "
     "ما تخترعش الأرقام. القواعد: الرقم اللي ما بانش = 0، الترانسفيرات كتزاد لـ STOCK PHYSIQUE، "
     "PLATEAU PIZZA × 12 = PATON PIZZA. إلا طلب منك تمسح شي داتا قديمة (Suivi، INV، آخر إنفونتير، "
     "الهضرة، ولا كلشي)، استعمل delete_data وقولو شنو تمسح. إلا ما كانش واضح شنو بغا يمسح، سولو قبل.\n\nالداتا:\n"
@@ -772,6 +1041,24 @@ COMMANDS = {"/reset": "kolchi", "/reset_suivi": "suivi", "/reset_inv": "inv", "/
             "/reset_dernier": "dernier", "/reset_hadra": "hadra", "/reset_tarikh": "tarikh"}
 
 
+def run_tool(ch, name, inp):
+    try:
+        if name == "manage_rule":
+            return rule_tool(inp)
+        if name == "record_transfer":
+            return transfer_tool(inp)
+        if name == "set_minimum":
+            return min_tool(inp)
+        if name == "consumption":
+            return consumption(int(inp.get("days") or 7), inp.get("item"))
+        if name == "delete_data":
+            return delete_data(ch, inp.get("what", ""))
+    except Exception as e:  # noqa: BLE001
+        app.logger.exception("tool")
+        return f"غلطة: {e}"
+    return "ما عرفتش هاد الأداة."
+
+
 def stores_context(ch):
     stores = get_stores(ch)
     return "\n\n=== المحلات المسجلين ===\n" + ("\n".join(f"{n}: {p}" for n, p in stores.items()) or "(حتى واحد)")
@@ -805,14 +1092,13 @@ def _on_chat(ch, text):
     if not messages or messages[-1]["role"] != "user":
         messages.append({"role": "user", "content": text})
     for _ in range(4):
-        msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=1200, tools=[DELETE_TOOL],
-                                     system=CHAT_SYSTEM + data_context(), messages=messages)
+        msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=1200, tools=[DELETE_TOOL, RULE_TOOL, TRANSFER_TOOL, MIN_TOOL, CONSUMPTION_TOOL],
+                                     system=CHAT_SYSTEM + rules_block() + data_context() + smart_context(),
+                                     messages=messages)
         if msg.stop_reason != "tool_use":
             break
         messages.append({"role": "assistant", "content": [b.model_dump() for b in msg.content]})
-        results = [{"type": "tool_result", "tool_use_id": b.id,
-                    "content": store_tool(ch, b.input) if b.name == "manage_store"
-                    else delete_data(ch, b.input.get("what", ""))}
+        results = [{"type": "tool_result", "tool_use_id": b.id, "content": run_tool(ch, b.name, b.input)}
                    for b in msg.content if b.type == "tool_use"]
         messages.append({"role": "user", "content": results})
     reply = "".join(b.text for b in msg.content if b.type == "text").strip() or "✅"
@@ -882,7 +1168,7 @@ def read_pdf_entrees(data, product_names):
         + "إلا كان فيه بزاف ديال الوثائق، رجعهم كاملين. جاوب غير بـ JSON:\n"
         '{"docs": [{"supplier": "...", "date": "DD/MM/YYYY", "number": "...", '
         '"lines": [{"item": "...", "qty": <رقم>, "unit": "...", "inv_name": "<ولا null>"}]}]}'
-    )
+    ) + rules_block()
     return ask_json([
         {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
                                         "data": base64.b64encode(data).decode()}},
