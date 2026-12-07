@@ -405,13 +405,26 @@ def on_image(ch, data, mime):
     ch.text(summary)
 
 
+def xlsx_kind(data, fname):
+    """INV = فيه عمود STOCK PHYSIQUE. غير هاكا = Suivi transferts (كيفما كانت السمية)."""
+    try:
+        wb = load_workbook(io.BytesIO(data), read_only=True)
+        if any(find_layout(ws) for ws in wb.worksheets):
+            return "inv"
+    except Exception:  # noqa: BLE001
+        pass
+    return "transferts"
+
+
 def on_xlsx(ch, data, fname):
-    if "transf" in fname.lower():
+    kind = xlsx_kind(data, fname)
+    if kind == "transferts":
         open(TRANSFERS_PATH, "wb").write(data)
-        ch.text("✅ تحفظ فيشي Suivi transferts. صيفط دابا التصويرة ديال الإنفونتير.")
+        ch.text(f"✅ تحفظ «{fname}» كـ Suivi transferts. صيفط دابا التصويرة ديال الإنفونتير.")
     else:
         open(INV_PATH, "wb").write(data)
-        ch.text("✅ تحفظ فيشي INV. صيفط دابا التصويرة ديال الإنفونتير.")
+        ch.text(f"✅ تحفظ «{fname}» كـ INV. صيفط دابا التصويرة ديال الإنفونتير.")
+    return kind
 
 
 def safely(ch, fn, *args):
@@ -471,9 +484,8 @@ def handle_telegram(msg):
                 tg_restore_files(chat_id)
                 on_image(ch, tg_download(doc["file_id"]), mime)
             elif fname.lower().endswith((".xlsx", ".xlsm")):
-                on_xlsx(ch, tg_download(doc["file_id"]), fname)
-                tg_save_state(chat_id, "transferts" if "transf" in fname.lower() else "inv",
-                              doc["file_id"], fname)
+                kind = on_xlsx(ch, tg_download(doc["file_id"]), fname)
+                tg_save_state(chat_id, kind, doc["file_id"], fname)
             else:
                 ch.text("صيفط فيشي xlsx ولا تصويرة ديال الورقة.")
         else:
