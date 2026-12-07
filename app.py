@@ -111,6 +111,9 @@ class WhatsAppChat:
     def document(self, data, filename):
         send_document(self.to, data, filename)
 
+    def button(self, body, label, url):
+        self.text(f"{body}\n\n{label}:\n{url}")
+
 
 # ---------- تيليغرام ----------
 class TelegramChat:
@@ -131,6 +134,16 @@ class TelegramChat:
             "document": (filename, data,
                          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
             timeout=60).raise_for_status()
+
+
+def _tg_button(self, body, label, url):
+    r = requests.post(f"{TG_API}/sendMessage", json={
+        "chat_id": self.chat_id, "text": body,
+        "reply_markup": {"inline_keyboard": [[{"text": label, "url": url}]]}}, timeout=30)
+    log_event(f"send {r.status_code} {body[:60]!r}")
+
+
+TelegramChat.button = _tg_button
 
 
 def tg_download(file_id):
@@ -162,21 +175,89 @@ def tg_get_state(chat_id):
 
 def tg_save_state(chat_id, kind, file_id, fname):
     with _state_lock:
-        _tg_save_state(chat_id, kind, file_id, fname)
+        state = tg_get_state(chat_id)
+        state[kind] = {"id": file_id, "name": fname}
+        tg_write_state(chat_id, state)
 
 
-def _tg_save_state(chat_id, kind, file_id, fname):
-    state = tg_get_state(chat_id)
-    state[kind] = {"id": file_id, "name": fname}
+def tg_write_state(chat_id, state):
+    """كيكتب الذاكرة كاملة فميساج جديد وكيثبّتو (📌)."""
     labels = {"inv": "INV", "transferts": "Suivi transferts"}
-    lines = ["📌 الفيشيات اللي عاقل عليهم البوت:"]
+    lines = ["📌 الذاكرة ديال البوت:"]
     lines += [f"- {labels[k]}: {v['name']}" for k, v in state.items() if k in labels]
-    lines += ["(صيفط فيشي جديد ملي يتبدل)", STATE_TAG + json.dumps(state)]
+    if state.get("stores"):
+        lines.append("🏪 المحلات:")
+        lines += [f"- {n}: {ph}" for n, ph in state["stores"].items()]
+    lines += ["(ما تمسحش هاد الميساج)", STATE_TAG + json.dumps(state, ensure_ascii=False)]
+    requests.post(f"{TG_API}/unpinAllChatMessages", json={"chat_id": chat_id}, timeout=30)
+    if len(lines) <= 3:  # ما بقى والو
+        return
     m = requests.post(f"{TG_API}/sendMessage", json={"chat_id": chat_id, "text": "\n".join(lines)},
                       timeout=30).json()
-    requests.post(f"{TG_API}/unpinAllChatMessages", json={"chat_id": chat_id}, timeout=30)
     requests.post(f"{TG_API}/pinChatMessage", json={
         "chat_id": chat_id, "message_id": m["result"]["message_id"], "disable_notification": True}, timeout=30)
+
+
+# ---------- المحلات (البوانات ديال LM اللي كيتسالونا) ----------
+_stores = {}  # key -> {name: phone}
+
+
+def norm_phone(p):
+    d = re.sub(r"\D", "", str(p))
+    if d.startswith("00"):
+        d = d[2:]
+    if d.startswith("0") and len(d) == 10:
+        d = "212" + d[1:]
+    return d
+
+
+def get_stores(ch):
+    chat_id = getattr(ch, "chat_id", None)
+    if ch.key not in _stores and chat_id:
+        _stores[ch.key] = tg_get_state(chat_id).get("stores", {})
+    return _stores.setdefault(ch.key, {})
+
+
+def set_stores(ch, stores):
+    _stores[ch.key] = stores
+    chat_id = getattr(ch, "chat_id", None)
+    if chat_id:
+        with _state_lock:
+            state = tg_get_state(chat_id)
+            state["stores"] = stores
+            if not stores:
+                state.pop("stores")
+            tg_write_state(chat_id, state)
+
+
+def store_tool(ch, inp):
+    stores = dict(get_stores(ch))
+    name = (inp.get("name") or "").strip()
+    if inp.get("action") == "remove":
+        hit = [n for n in stores if norm(n) == norm(name)]
+        for n in hit:
+            stores.pop(n)
+        set_stores(ch, stores)
+        return f"تحيد: {', '.join(hit) or 'ما لقيتوش'}"
+    phone = norm_phone(inp.get("phone", ""))
+    if not name or len(phone) < 9:
+        return "خاص السمية والرقم"
+    stores[name] = phone
+    set_stores(ch, stores)
+    return f"تزاد: {name} = {phone}"
+
+
+def wa_link(phone, text):
+    from urllib.parse import quote
+    return f"https://wa.me/{phone}?text={quote(text)}"
+
+
+def match_store(name, stores):
+    n = norm(name)
+    for s_name in stores:
+        if norm(s_name) == n or norm(s_name) in n or n in norm(s_name):
+            return s_name
+    return None
 
 
 def tg_restore_files(chat_id):
@@ -185,7 +266,7 @@ def tg_restore_files(chat_id):
     if all(os.path.exists(p) for p in need.values()):
         return
     state = tg_get_state(chat_id)
-    for kind, path in need.items():
+    for kind, path in need.items():  # noqa
         if not os.path.exists(path) and kind in state:
             open(path, "wb").write(tg_download(state[kind]["id"]))
             log_event(f"restored {kind}")
@@ -289,7 +370,7 @@ def read_count_photo(img_bytes, mime, product_names):
     ])
 
 
-def read_transfers(product_names):
+def read_transfers(product_names, store_names=()):
     if not os.path.exists(TRANSFERS_PATH):
         return []
     prompt = (
@@ -300,8 +381,11 @@ def read_transfers(product_names):
         "Pollo Parmigiana -> POLLO، Poulet Suprême، Fruits de mer. "
         "PLATEAU PIZZA -> PATON PIZZA مع multiplier = 12. الباقي multiplier = 1.\n"
         "إلا ما كاينش مقابل فالإنفونتير، حط inv_name = null (كيتجاهل).\n"
+        "store = المحل (البوان) اللي خدا السلعة كيفما مكتوب فالفيشي (عمود ولا سطر)"
+        + (". إلا كان كيشبه لشي وحدة من هاد السميات استعملها بالضبط: " + "، ".join(store_names) if store_names else "")
+        + ". إلا ما كانش، حط null.\n"
         "ما تجمعش الأرقام، عطيني كل سطر بوحدو. جاوب غير بـ JSON:\n"
-        '{"lines": [{"item": "...", "qty": <رقم>, "inv_name": "<من اللائحة ولا null>", "multiplier": 1}]}'
+        '{"lines": [{"item": "...", "qty": <رقم>, "inv_name": "<من اللائحة ولا null>", "multiplier": 1, "store": "<ولا null>"}]}'
     )
     return ask_json([{"type": "text", "text": prompt}]).get("lines", [])
 
@@ -318,10 +402,10 @@ def fmt(x):
     return str(int(x)) if float(x).is_integer() else f"{x:.2f}"
 
 
-def process_inventory(img_bytes, mime):
+def process_inventory(img_bytes, mime, store_names=()):
     path = INV_PATH if os.path.exists(INV_PATH) else DEFAULT_INV
     if not os.path.exists(path):
-        return None, "ما عنديش فيشي INV. صيفط ليا الفيشي xlsx ديال INV LM DARB عاد صيفط التصويرة."
+        return None, "ما عنديش فيشي INV. صيفط ليا الفيشي xlsx ديال INV LM DARB عاد صيفط التصويرة.", {}
 
     wb = load_workbook(path)                      # باش نحافظو على الفورميلات
     wb_vals = load_workbook(path, data_only=True)  # باش نقراو القيم المحسوبة
@@ -332,7 +416,7 @@ def process_inventory(img_bytes, mime):
             ws, wsv = s, wb_vals[s.title]
             break
     if not lay:
-        return None, "ما لقيتش عمود STOCK PHYSIQUE فالفيشي INV."
+        return None, "ما لقيتش عمود STOCK PHYSIQUE فالفيشي INV.", {}
 
     products = inv_products(ws, lay)
     names = [n for _, n in products]
@@ -343,7 +427,8 @@ def process_inventory(img_bytes, mime):
 
     # الترانسفيرات: الجمع كيتدار هنا فالكود
     added = {}
-    for ln in read_transfers(names):
+    tlines = read_transfers(names, list(store_names))
+    for ln in tlines:
         inv = ln.get("inv_name")
         q = to_num(ln.get("qty"))
         if inv in row_of and q:
@@ -390,13 +475,24 @@ def process_inventory(img_bytes, mime):
             lines.append("\n👌 حتى ديكالاج.")
     else:
         lines.append("\nℹ️ ما لقيتش عمود STOCK THEORIQUE، ما قدرتش نحسب الديكالاج.")
+    shelf_empty = [n for n in counts if not counts[n] and n not in zero]
     if zero:
         lines.append("\n🔴 سالات (0): " + "، ".join(zero[:30]))
+    if shelf_empty:
+        lines.append("\n🟠 سالات فالرف (ولكن كاينة عند المحلات): " + "، ".join(shelf_empty[:30]))
     if photo.get("unclear"):
         lines.append("\n❓ أرقام ما بانوش (درت 0): " + "، ".join(photo["unclear"]))
     if photo.get("unmatched"):
         lines.append("\n🔎 سلعة ما لقيتهاش فالفيشي: " + "، ".join(photo["unmatched"]))
-    return out.getvalue(), "\n".join(lines)
+    # شكون كيتسالنا السلعة اللي سالات فالرف (المحسوبة 0 فالورقة، قبل ما نزيدو الترانسفيرات)
+    empty = {n for n, v in counts.items() if not v}
+    owed = {}
+    for ln in tlines:
+        q = to_num(ln.get("qty"))
+        if ln.get("inv_name") in empty and ln.get("store") and q:
+            owed.setdefault(ln["store"], {}).setdefault(ln.get("item") or ln["inv_name"], 0)
+            owed[ln["store"]][ln.get("item") or ln["inv_name"]] += q
+    return out.getvalue(), "\n".join(lines), owed
 
 
 HELP = ("سلام 👋 صيفط ليا:\n1) فيشي INV (xlsx)\n2) فيشي Suivi transferts إلا كان\n"
@@ -405,13 +501,35 @@ HELP = ("سلام 👋 صيفط ليا:\n1) فيشي INV (xlsx)\n2) فيشي Sui
 
 def on_image(ch, data, mime):
     ch.text("⏳ كنقرا الورقة...")
-    file_bytes, summary = process_inventory(data, mime)
+    stores = get_stores(ch)
+    file_bytes, summary, owed = process_inventory(data, mime, list(stores))
     if file_bytes:
         open(LAST_PATH, "wb").write(file_bytes)
         ch.document(file_bytes, f"INV LM DARB {datetime.now():%Y-%m-%d}.xlsx")
     ch.text(summary)
     remember(ch.key, "user", "[صيفطت تصويرة ديال ورقة الإنفونتير]")
     remember(ch.key, "assistant", summary)
+    send_requests(ch, owed, stores)
+
+
+def send_requests(ch, owed, stores):
+    """ملي كتسالي شي سلعة، كنوجدو ميساج واتساب لكل محل كيتسالنا منها."""
+    missing = []
+    for store, items in owed.items():
+        s_name = match_store(store, stores)
+        lst = "\n".join(f"- {it}: {fmt(q)}" for it, q in items.items())
+        if not s_name:
+            missing.append(f"{store}:\n{lst}")
+            continue
+        text = ("السلام عليكم، معاكم LM DARB 👋\n"
+                f"سالات عندنا هاد السلعة اللي كتسالونا:\n{lst}\n"
+                "عافاكم رجعوها لينا فأقرب وقت. شكرا 🙏")
+        ch.button(f"📤 {s_name} كيتسالنا هاد السلعة اللي سالات:\n{lst}",
+                  f"📲 صيفط لـ {s_name} فواتساب", wa_link(stores[s_name], text))
+        remember(ch.key, "assistant", f"[وجدت طلب لـ {s_name}: {lst}]")
+    if missing:
+        ch.text("⚠️ هاد المحلات كيتسالونا سلعة سالات، ولكن ما عنديش الرقم ديالهم:\n\n"
+                + "\n\n".join(missing) + "\n\nعطيني الرقم: «زيد رقم <المحل> 06...»")
 
 
 # ---------- الهضرة مع البوت ----------
@@ -448,9 +566,22 @@ CHAT_SYSTEM = (
     "قول ما عنديهاش وقول شنو يصيفط (فيشي INV، Suivi transferts، ولا تصويرة الورقة). "
     "ما تخترعش الأرقام. القواعد: الرقم اللي ما بانش = 0، الترانسفيرات كتزاد لـ STOCK PHYSIQUE، "
     "PLATEAU PIZZA × 12 = PATON PIZZA. إلا طلب منك تمسح شي داتا قديمة (Suivi، INV، آخر إنفونتير، "
-    "الهضرة، ولا كلشي)، استعمل delete_data وقولو شنو تمسح. إلا ما كانش واضح شنو بغا يمسح، سولو قبل.\n\nالداتا:\n"
+    "الهضرة، ولا كلشي)، استعمل delete_data وقولو شنو تمسح. إلا ما كانش واضح شنو بغا يمسح، سولو قبل. "
+    "إلا عطاك رقم ديال شي محل ديال LM (ولا بغا يحيدو)، استعمل manage_store. ملي كتسالي شي سلعة فالإنفونتير، "
+    "البوت كيوجد بوحدو ميساج واتساب للمحلات اللي كيتسالونا منها.\n\nالداتا:\n"
 )
 
+
+STORE_TOOL = {
+    "name": "manage_store",
+    "description": ("يزيد ولا يبدّل (add) ولا يحيد (remove) الرقم ديال شي محل/بوان ديال LM اللي كنسلّفوه السلعة، "
+                    "باش البوت يوجد ليه ميساج واتساب ملي تسالي السلعة اللي كيتسالنا."),
+    "input_schema": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["add", "remove"]},
+        "name": {"type": "string", "description": "سمية المحل كيفما قالها المستعمل"},
+        "phone": {"type": "string", "description": "الرقم (06... ولا 212...)"}},
+        "required": ["action", "name"]},
+}
 
 DELETE_TOOL = {
     "name": "delete_data",
@@ -476,20 +607,18 @@ def delete_data(ch, what):
     chat_id = getattr(ch, "chat_id", None)
     if chat_id and kinds:
         with _state_lock:
-            state = {k: v for k, v in tg_get_state(chat_id).items() if k not in kinds}
-            requests.post(f"{TG_API}/unpinAllChatMessages", json={"chat_id": chat_id}, timeout=30)
-            if state:
-                first = next(iter(state))
-                _tg_save_state(chat_id, first, state[first]["id"], state[first]["name"])
-                for k, v in state.items():
-                    if k != first:
-                        _tg_save_state(chat_id, k, v["id"], v["name"])
+            tg_write_state(chat_id, {k: v for k, v in tg_get_state(chat_id).items() if k not in kinds})
     log_event(f"deleted {what}")
     return f"تمسح: {what}"
 
 
 COMMANDS = {"/reset": "kolchi", "/reset_suivi": "suivi", "/reset_inv": "inv",
             "/reset_dernier": "dernier", "/reset_hadra": "hadra"}
+
+
+def stores_context(ch):
+    stores = get_stores(ch)
+    return "\n\n=== المحلات المسجلين ===\n" + ("\n".join(f"{n}: {p}" for n, p in stores.items()) or "(حتى واحد)")
 
 
 def on_chat(ch, text):
@@ -501,12 +630,14 @@ def on_chat(ch, text):
     remember(ch.key, "user", text)
     messages = list(_history[ch.key])
     for _ in range(4):
-        msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=1200, tools=[DELETE_TOOL],
-                                     system=CHAT_SYSTEM + data_context(), messages=messages)
+        msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=1200, tools=[DELETE_TOOL, STORE_TOOL],
+                                     system=CHAT_SYSTEM + data_context() + stores_context(ch), messages=messages)
         if msg.stop_reason != "tool_use":
             break
         messages.append({"role": "assistant", "content": [b.model_dump() for b in msg.content]})
-        results = [{"type": "tool_result", "tool_use_id": b.id, "content": delete_data(ch, b.input.get("what", ""))}
+        results = [{"type": "tool_result", "tool_use_id": b.id,
+                    "content": store_tool(ch, b.input) if b.name == "manage_store"
+                    else delete_data(ch, b.input.get("what", ""))}
                    for b in msg.content if b.type == "tool_use"]
         messages.append({"role": "user", "content": results})
     reply = "".join(b.text for b in msg.content if b.type == "text").strip() or "✅"
