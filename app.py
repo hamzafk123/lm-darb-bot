@@ -77,10 +77,16 @@ def wa_headers():
 def send_text(to, body):
     for i in range(0, len(body), 4000):  # واتساب كيقبل حتى 4096 حرف
         r = requests.post(f"{GRAPH}/{PHONE_NUMBER_ID}/messages", headers=wa_headers(), json={
-            "messaging_product": "whatsapp", "to": to, "type": "text",
+            "messaging_product": "whatsapp", **wa_to(to), "type": "text",
             "text": {"body": body[i:i + 4000]},
         }, timeout=30)
         log_event(f"wa send {r.status_code} {'' if r.ok else r.text[:200]}")
+
+
+def wa_to(to):
+    """رقم التيليفون كيمشي فـ "to"، و BSUID (بحال MA.1234...) كيمشي فـ "recipient"."""
+    to = str(to)
+    return {"to": to} if re.fullmatch(r"\+?\d{6,}", to) else {"recipient": to}
 
 
 def send_document(to, data, filename):
@@ -91,7 +97,7 @@ def send_document(to, data, filename):
                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}, timeout=60)
     up.raise_for_status()
     requests.post(f"{GRAPH}/{PHONE_NUMBER_ID}/messages", headers=wa_headers(), json={
-        "messaging_product": "whatsapp", "to": to, "type": "document",
+        "messaging_product": "whatsapp", **wa_to(to), "type": "document",
         "document": {"id": up.json()["id"], "filename": filename},
     }, timeout=30).raise_for_status()
 
@@ -926,11 +932,18 @@ def safely(ch, fn, *args):
 
 
 def handle_message(msg):
-    sender = msg.get("from", "")
-    log_event(f"wa incoming from ...{sender[-4:]} type={msg.get('type')}")
-    if ALLOWED_NUMBERS and sender not in ALLOWED_NUMBERS:
+    phone, bsuid = msg.get("_phone", ""), msg.get("_bsuid", "")
+    sender = phone or bsuid
+    log_event(f"wa incoming from ...{phone[-4:]} bsuid={'yes' if bsuid else 'no'} type={msg.get('type')}")
+    if not sender:
+        log_event("wa incoming بلا رقم وبلا BSUID")
+        return
+    if ALLOWED_NUMBERS and not ({phone, bsuid} & ALLOWED_NUMBERS):
         log_event(f"wa REJECTED ...{sender[-4:]} (ماشي فـ ALLOWED_NUMBERS)")
-        send_text(sender, f"⛔ ما عندكش الحق تستعمل هاد البوت.\nالرقم ديالك: {sender}\nزيدو فـ ALLOWED_NUMBERS فـ Render.")
+        send_text(sender, "⛔ ما عندكش الحق تستعمل هاد البوت.\n"
+                  + (f"الرقم ديالك: {phone}\n" if phone else "")
+                  + (f"الـ ID ديالك: {bsuid}\n" if bsuid else "")
+                  + "زيد واحد منهم فـ ALLOWED_NUMBERS فـ Render.")
         return
     ch = WhatsAppChat(sender)
 
@@ -1018,7 +1031,16 @@ def incoming():
                 log_event(f"wa status {st.get('status')} to ...{str(st.get('recipient_id'))[-4:]} {errs}")
     for entry in body.get("entry", []):
         for change in entry.get("changes", []):
-            for msg in change.get("value", {}).get("messages", []):
+            value = change.get("value", {})
+            contacts = value.get("contacts", [])
+            for msg in value.get("messages", []):
+                # المرسل: الرقم (from / wa_id) ولا BSUID (from_user_id / user_id) — Meta بدل هادشي ف 2026
+                ct = next((c for c in contacts if c.get("wa_id") and c.get("wa_id") == msg.get("from")),
+                          contacts[0] if len(contacts) == 1 else {})
+                phone = msg.get("from") or ct.get("wa_id") or ""
+                msg["_phone"] = phone if re.fullmatch(r"\d{6,}", str(phone)) else ""
+                msg["_bsuid"] = msg.get("from_user_id") or ct.get("user_id") or (
+                    phone if phone and not msg["_phone"] else "")
                 with _lock:
                     if msg["id"] in _seen_ids:
                         continue
