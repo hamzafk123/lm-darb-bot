@@ -51,6 +51,7 @@ INV_PATH = os.path.join(DATA_DIR, "INV.xlsx")
 LAST_PATH = os.path.join(DATA_DIR, "INV_dernier.xlsx")  # آخر فيشي تعمّر
 LAST_DATE = None
 TRANSFERS_PATH = os.path.join(DATA_DIR, "transferts.xlsx")
+ENTREES_PATH = os.path.join(DATA_DIR, "entrees.xlsx")  # سجل السلعة اللي دخلات (من PDF)
 DEFAULT_INV = os.path.join(os.path.dirname(__file__), "templates", "INV.xlsx")
 
 app = Flask(__name__)
@@ -131,10 +132,12 @@ class TelegramChat:
                 app.logger.error("telegram sendMessage %s: %s", r.status_code, r.text)
 
     def document(self, data, filename):
-        requests.post(f"{TG_API}/sendDocument", data={"chat_id": self.chat_id}, files={
+        r = requests.post(f"{TG_API}/sendDocument", data={"chat_id": self.chat_id}, files={
             "document": (filename, data,
                          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
-            timeout=60).raise_for_status()
+            timeout=60)
+        r.raise_for_status()
+        return ((r.json().get("result") or {}).get("document") or {}).get("file_id")
 
 
 def _tg_button(self, body, label, url):
@@ -183,7 +186,7 @@ def tg_save_state(chat_id, kind, file_id, fname):
 
 def tg_write_state(chat_id, state):
     """كيكتب الذاكرة كاملة فميساج جديد وكيثبّتو (📌)."""
-    labels = {"inv": "INV", "transferts": "Suivi transferts"}
+    labels = {"inv": "INV", "transferts": "Suivi transferts", "entrees": "Entrées (السلعة اللي دخلات)"}
     lines = ["📌 الذاكرة ديال البوت:"]
     lines += [f"- {labels[k]}: {v['name']}" for k, v in state.items() if k in labels]
     if state.get("stores"):
@@ -263,7 +266,7 @@ def match_store(name, stores):
 
 def tg_restore_files(chat_id):
     """إلا تمسحو الفيشيات من السيرفر، كنرجعوهم من الميساج المثبّت."""
-    need = {"inv": INV_PATH, "transferts": TRANSFERS_PATH}
+    need = {"inv": INV_PATH, "transferts": TRANSFERS_PATH, "entrees": ENTREES_PATH}
     if all(os.path.exists(p) for p in need.values()):
         return
     state = tg_get_state(chat_id)
@@ -600,7 +603,8 @@ def remember(key, role, text):
 def data_context(limit=15000):
     parts = []
     inv = ("آخر INV معمّر", LAST_PATH) if os.path.exists(LAST_PATH) else ("INV (باقي ما تعمّرش)", INV_PATH)
-    for label, path in (inv, ("Suivi transferts", TRANSFERS_PATH)):
+    for label, path in (inv, ("Suivi transferts", TRANSFERS_PATH),
+                        ("Entrées (السلعة اللي دخلات من الفورنيسورات)", ENTREES_PATH)):
         if os.path.exists(path):
             try:
                 parts.append(f"=== {label} ===\n" + sheet_as_text(path)[:limit])
@@ -611,7 +615,7 @@ def data_context(limit=15000):
 
 CHAT_SYSTEM = (
     "نتا المساعد ديال الستوك ديال مطعم LM DARB (Little Mamma). كتهضر بالدارجة المغربية، "
-    "قصير وواضح، بحال صاحب فالخدمة. كتجاوب على الأسئلة على السلعة، الإنفونتير، الديكالاج، "
+    "قصير وواضح، بحال صاحب فالخدمة. كتجاوب على الأسئلة على السلعة، الإنفونتير، الديكالاج، السلعة اللي دخلات (Entrées)، "
     "والترانسفيرات للبوانات الأخرين ديال LM، غير من الداتا اللي عندك تحت. إلا ما كانتش المعلومة، "
     "قول ما عنديهاش وقول شنو يصيفط (فيشي INV، Suivi transferts، ولا تصويرة الورقة). "
     "ما تخترعش الأرقام. القواعد: الرقم اللي ما بانش = 0، الترانسفيرات كتزاد لـ STOCK PHYSIQUE، "
@@ -638,22 +642,24 @@ DELETE_TOOL = {
     "description": (
         "يمسح الداتا القديمة ديال البوت. استعملو غير ملي المستعمل كيطلب بوضوح يمسح شي حاجة. "
         "suivi = فيشي Suivi transferts، inv = فيشي INV، dernier = آخر إنفونتير معمّر، "
-        "hadra = الهضرة اللي فاتت، kolchi = كلشي."),
+        "entrees = سجل السلعة اللي دخلات (PDF)، hadra = الهضرة اللي فاتت، kolchi = كلشي."),
     "input_schema": {"type": "object", "properties": {"what": {
-        "type": "string", "enum": ["suivi", "inv", "dernier", "hadra", "kolchi"]}}, "required": ["what"]},
+        "type": "string", "enum": ["suivi", "inv", "dernier", "entrees", "hadra", "kolchi"]}}, "required": ["what"]},
 }
 
 
 def delete_data(ch, what):
     paths = {"suivi": [TRANSFERS_PATH], "inv": [INV_PATH, LAST_PATH], "dernier": [LAST_PATH],
-             "hadra": [], "kolchi": [TRANSFERS_PATH, INV_PATH, LAST_PATH]}[what]
+             "entrees": [ENTREES_PATH], "hadra": [],
+             "kolchi": [TRANSFERS_PATH, INV_PATH, LAST_PATH, ENTREES_PATH]}[what]
     for path in paths:
         if os.path.exists(path):
             os.remove(path)
     if what in ("hadra", "kolchi"):
         _history.pop(ch.key, None)
     # الذاكرة المثبّتة (📌) فتيليغرام
-    kinds = {"suivi": ["transferts"], "inv": ["inv"], "kolchi": ["inv", "transferts"]}.get(what, [])
+    kinds = {"suivi": ["transferts"], "inv": ["inv"], "entrees": ["entrees"],
+             "kolchi": ["inv", "transferts", "entrees"]}.get(what, [])
     chat_id = getattr(ch, "chat_id", None)
     if chat_id and kinds:
         with _state_lock:
@@ -662,7 +668,7 @@ def delete_data(ch, what):
     return f"تمسح: {what}"
 
 
-COMMANDS = {"/reset": "kolchi", "/reset_suivi": "suivi", "/reset_inv": "inv",
+COMMANDS = {"/reset": "kolchi", "/reset_suivi": "suivi", "/reset_inv": "inv", "/reset_entrees": "entrees",
             "/reset_dernier": "dernier", "/reset_hadra": "hadra"}
 
 
@@ -716,6 +722,99 @@ def on_xlsx(ch, data, fname):
         open(INV_PATH, "wb").write(data)
         ch.text(f"✅ تحفظ «{fname}» كـ INV. صيفط دابا التصويرة ديال الإنفونتير.")
     return kind
+
+
+# ---------- السلعة اللي دخلات (PDF: bon de livraison / facture) ----------
+ENTREES_COLS = ["Date", "Fournisseur", "N° document", "Article", "Quantité", "Unité", "Article INV", "Fichier"]
+
+
+def load_entrees():
+    if not os.path.exists(ENTREES_PATH):
+        return []
+    ws = load_workbook(ENTREES_PATH, data_only=True).active
+    return [dict(zip(ENTREES_COLS, r)) for r in ws.iter_rows(min_row=2, values_only=True) if any(r)]
+
+
+def entrees_xlsx(rows):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Entrées"
+    ws.append(ENTREES_COLS)
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for r in rows:
+        ws.append([r.get(k) for k in ENTREES_COLS])
+    for col, w in zip("ABCDEFGH", (12, 22, 16, 30, 10, 8, 22, 26)):
+        ws.column_dimensions[col].width = w
+    ws.freeze_panes = "A2"
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def read_pdf_entrees(data, product_names):
+    prompt = (
+        "هادا PDF ديال السلعة اللي دخلات لمطعم LM DARB (bon de livraison، facture، ولا bon de réception).\n"
+        "خرج منو: الفورنيسور، التاريخ (DD/MM/YYYY)، رقم الوثيقة، وكل سطر ديال السلعة بالكمية والوحدة.\n"
+        + ("طابق كل سلعة مع السمية ديالها فلائحة الإنفونتير (inv_name)، ولا null إلا ما كاينش:\n"
+           + "\n".join(f"- {n}" for n in product_names) + "\n" if product_names else "")
+        + "إلا كان فيه بزاف ديال الوثائق، رجعهم كاملين. جاوب غير بـ JSON:\n"
+        '{"docs": [{"supplier": "...", "date": "DD/MM/YYYY", "number": "...", '
+        '"lines": [{"item": "...", "qty": <رقم>, "unit": "...", "inv_name": "<ولا null>"}]}]}'
+    )
+    return ask_json([
+        {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
+                                        "data": base64.b64encode(data).decode()}},
+        {"type": "text", "text": prompt}], max_tokens=8000).get("docs", [])
+
+
+def on_pdf(ch, data, fname):
+    ch.text("⏳ كنقرا الـ PDF...")
+    names = []
+    if os.path.exists(INV_PATH):
+        wb = load_workbook(INV_PATH)
+        for ws in wb.worksheets:
+            lay = find_layout(ws)
+            if lay:
+                names = [n for _, n in inv_products(ws, lay)]
+                break
+    docs = read_pdf_entrees(data, names)
+    rows = load_entrees()
+    seen = {(str(r.get("Fournisseur")), str(r.get("N° document")), str(r.get("Date"))) for r in rows}
+    added, skipped, lines = 0, [], []
+    for d in docs:
+        key = (str(d.get("supplier")), str(d.get("number")), str(d.get("date")))
+        if d.get("number") and key in seen:
+            skipped.append(f"{d.get('supplier')} n°{d.get('number')}")
+            continue
+        lines.append(f"\n🧾 {d.get('supplier') or '?'} — {d.get('date') or '?'}"
+                     + (f" — n°{d['number']}" if d.get("number") else ""))
+        for ln in d.get("lines", []):
+            q = to_num(ln.get("qty"))
+            rows.append({"Date": d.get("date"), "Fournisseur": d.get("supplier"), "N° document": d.get("number"),
+                         "Article": ln.get("item"), "Quantité": q, "Unité": ln.get("unit"),
+                         "Article INV": ln.get("inv_name"), "Fichier": fname})
+            added += 1
+            lines.append(f"- {ln.get('item')}: {fmt(q) if q is not None else '?'} {ln.get('unit') or ''}"
+                         + (f" → {ln['inv_name']}" if ln.get("inv_name") else ""))
+    if not added:
+        ch.text("⚠️ ما زدت والو." + (" هاد الوثائق ديجا كانو: " + "، ".join(skipped) if skipped
+                                    else " ما لقيتش سلعة فهاد الـ PDF."))
+        return
+    xbytes = entrees_xlsx(rows)
+    open(ENTREES_PATH, "wb").write(xbytes)
+    file_id = ch.document(xbytes, "Entrees LM DARB.xlsx")
+    chat_id = getattr(ch, "chat_id", None)
+    if chat_id and file_id:
+        tg_save_state(chat_id, "entrees", file_id, "Entrees LM DARB.xlsx")
+    summary = f"✅ تزادو {added} ديال السطور لسجل السلعة اللي دخلات:" + "\n".join(lines)
+    if skipped:
+        summary += "\n\n⚠️ هادو ديجا كانو، ما زدتهمش: " + "، ".join(skipped)
+    ch.text(summary)
+    remember(ch.key, "user", f"[صيفطت PDF ديال السلعة اللي دخلات: {fname}]")
+    remember(ch.key, "assistant", summary)
 
 
 def safely(ch, fn, *args):
@@ -777,11 +876,15 @@ def handle_telegram(msg):
             elif fname.lower().endswith((".xlsx", ".xlsm")):
                 kind = on_xlsx(ch, tg_download(doc["file_id"]), fname)
                 tg_save_state(chat_id, kind, doc["file_id"], fname)
+            elif mime == "application/pdf" or fname.lower().endswith(".pdf"):
+                tg_restore_files(chat_id)
+                on_pdf(ch, tg_download(doc["file_id"]), fname)
             else:
-                ch.text("صيفط فيشي xlsx ولا تصويرة ديال الورقة.")
+                ch.text("صيفط فيشي xlsx، PDF ديال السلعة اللي دخلات، ولا تصويرة ديال الورقة.")
         elif msg.get("text", "").startswith("/start"):
             ch.text(HELP + "\n\nوتقدر تهضر معايا عادي: سولني على الستوك، الديكالاج، ولا الترانسفيرات 💬"
-                    "\n🗑️ باش تمسح: قولها ليا، ولا /reset_suivi، /reset_inv، /reset_hadra، /reset (كلشي)")
+                    "\n📥 صيفط ليا PDF ديال السلعة اللي دخلات (BL / facture) ونزيدها للسجل."
+                    "\n🗑️ باش تمسح: قولها ليا، ولا /reset_suivi، /reset_inv، /reset_entrees، /reset_hadra، /reset (كلشي)")
         elif msg.get("text"):
             on_chat(ch, msg["text"])
     safely(ch, run)
