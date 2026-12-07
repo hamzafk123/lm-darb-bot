@@ -12,7 +12,9 @@ import io
 import json
 import os
 import re
+import sys
 import threading
+import traceback
 import unicodedata
 from datetime import datetime
 
@@ -51,6 +53,7 @@ DEFAULT_INV = os.path.join(os.path.dirname(__file__), "templates", "INV.xlsx")
 app = Flask(__name__)
 claude = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY or "missing")
 _seen_ids = set()
+_started = datetime.now().strftime("%H:%M:%S")
 _events = []  # آخر الأحداث ديال تيليغرام (باش نعرفو فين كيحبس)
 
 
@@ -438,6 +441,7 @@ def handle_message(msg):
 
 
 def handle_telegram(msg):
+    log_event(f"handle start {msg.get('message_id')}")
     chat_id = msg["chat"]["id"]
     user_id = str(msg.get("from", {}).get("id", ""))
     ch = TelegramChat(chat_id)
@@ -505,7 +509,8 @@ def telegram_incoming():
             if key in _seen_ids:
                 return "ok", 200
             _seen_ids.add(key)
-        threading.Thread(target=handle_telegram, args=(msg,), daemon=True).start()
+        threading.Thread(target=handle_telegram, args=(msg,), daemon=True,
+                         name=f"tg-{upd.get('update_id')}").start()
     return "ok", 200
 
 
@@ -524,6 +529,10 @@ def telegram_status():
     except Exception as e:  # noqa: BLE001
         info["bot_username"] = f"error {e}"
     info["events"] = _events
+    frames = sys._current_frames()
+    info["stuck"] = {t.name: traceback.format_stack(frames[t.ident])[-4:]
+                     for t in threading.enumerate() if t.name.startswith("tg-") and t.ident in frames}
+    info["started"] = _started
     return info
 
 
