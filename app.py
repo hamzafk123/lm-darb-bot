@@ -604,8 +604,7 @@ HELP = ("سلام 👋 صيفط ليا:\n1) فيشي INV (xlsx)\n2) فيشي Sui
 
 def on_image(ch, data, mime):
     ch.text("⏳ كنقرا الورقة...")
-    stores = get_stores(ch)
-    file_bytes, summary, owed, record = process_inventory(data, mime, list(stores))
+    file_bytes, summary, owed, record = process_inventory(data, mime)
     if file_bytes:
         fname = f"INV_LM_DARB_LE_{(LAST_DATE or datetime.now()):%d_%m}.xlsx"
         persist_file("dernier", fname, file_bytes)
@@ -619,7 +618,6 @@ def on_image(ch, data, mime):
     ch.text(summary)
     remember(ch.key, "user", "[صيفطت تصويرة ديال ورقة الإنفونتير]")
     remember(ch.key, "assistant", summary)
-    send_requests(ch, owed, stores)
 
 
 def send_requests(ch, owed, stores):
@@ -711,9 +709,7 @@ CHAT_SYSTEM = (
     "عندك حتى تاريخ الإنفونتيرات اللي فاتو: استعملو للاستهلاك والتطور (مثلا شحال نقص POLLO هاد السيمانة). "
     "ما تخترعش الأرقام. القواعد: الرقم اللي ما بانش = 0، الترانسفيرات كتزاد لـ STOCK PHYSIQUE، "
     "PLATEAU PIZZA × 12 = PATON PIZZA. إلا طلب منك تمسح شي داتا قديمة (Suivi، INV، آخر إنفونتير، "
-    "الهضرة، ولا كلشي)، استعمل delete_data وقولو شنو تمسح. إلا ما كانش واضح شنو بغا يمسح، سولو قبل. "
-    "إلا عطاك رقم ديال شي محل ديال LM (ولا بغا يحيدو)، استعمل manage_store. ملي كتسالي شي سلعة فالإنفونتير، "
-    "البوت كيوجد بوحدو ميساج واتساب للمحلات اللي كيتسالونا منها.\n\nالداتا:\n"
+    "الهضرة، ولا كلشي)، استعمل delete_data وقولو شنو تمسح. إلا ما كانش واضح شنو بغا يمسح، سولو قبل.\n\nالداتا:\n"
 )
 
 
@@ -809,8 +805,8 @@ def _on_chat(ch, text):
     if not messages or messages[-1]["role"] != "user":
         messages.append({"role": "user", "content": text})
     for _ in range(4):
-        msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=1200, tools=[DELETE_TOOL, STORE_TOOL],
-                                     system=CHAT_SYSTEM + data_context() + stores_context(ch), messages=messages)
+        msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=1200, tools=[DELETE_TOOL],
+                                     system=CHAT_SYSTEM + data_context(), messages=messages)
         if msg.stop_reason != "tool_use":
             break
         messages.append({"role": "assistant", "content": [b.model_dump() for b in msg.content]})
