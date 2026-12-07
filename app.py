@@ -646,6 +646,28 @@ def on_chat(ch, text):
     ch.text(reply)
 
 
+def xlsx_kind(data, fname):
+    """INV = فيه عمود STOCK PHYSIQUE. غير هاكا = Suivi transferts (كيفما كانت السمية)."""
+    try:
+        wb = load_workbook(io.BytesIO(data), read_only=True)
+        if any(find_layout(ws) for ws in wb.worksheets):
+            return "inv"
+    except Exception:  # noqa: BLE001
+        pass
+    return "transferts"
+
+
+def on_xlsx(ch, data, fname):
+    kind = xlsx_kind(data, fname)
+    if kind == "transferts":
+        open(TRANSFERS_PATH, "wb").write(data)
+        ch.text(f"✅ تحفظ «{fname}» كـ Suivi transferts. صيفط دابا التصويرة ديال الإنفونتير.")
+    else:
+        open(INV_PATH, "wb").write(data)
+        ch.text(f"✅ تحفظ «{fname}» كـ INV. صيفط دابا التصويرة ديال الإنفونتير.")
+    return kind
+
+
 def safely(ch, fn, *args):
     try:
         fn(ch, *args)
