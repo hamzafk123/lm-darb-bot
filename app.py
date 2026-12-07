@@ -48,6 +48,7 @@ GRAPH = f"https://graph.facebook.com/{GRAPH_VERSION}"
 DATA_DIR = os.environ.get("DATA_DIR", "/tmp/lm-darb")
 os.makedirs(DATA_DIR, exist_ok=True)
 INV_PATH = os.path.join(DATA_DIR, "INV.xlsx")
+LAST_PATH = os.path.join(DATA_DIR, "INV_dernier.xlsx")  # آخر فيشي تعمّر
 TRANSFERS_PATH = os.path.join(DATA_DIR, "transferts.xlsx")
 DEFAULT_INV = os.path.join(os.path.dirname(__file__), "templates", "INV.xlsx")
 
@@ -102,6 +103,7 @@ def download_media(media_id):
 class WhatsAppChat:
     def __init__(self, to):
         self.to = to
+        self.key = f"wa{to}"
 
     def text(self, body):
         send_text(self.to, body)
@@ -114,6 +116,7 @@ class WhatsAppChat:
 class TelegramChat:
     def __init__(self, chat_id):
         self.chat_id = chat_id
+        self.key = f"tg{chat_id}"
 
     def text(self, body):
         for i in range(0, len(body), 4000):  # تيليغرام كيقبل حتى 4096 حرف
@@ -401,8 +404,55 @@ def on_image(ch, data, mime):
     ch.text("⏳ كنقرا الورقة...")
     file_bytes, summary = process_inventory(data, mime)
     if file_bytes:
+        open(LAST_PATH, "wb").write(file_bytes)
         ch.document(file_bytes, f"INV LM DARB {datetime.now():%Y-%m-%d}.xlsx")
     ch.text(summary)
+    remember(ch.key, "user", "[صيفطت تصويرة ديال ورقة الإنفونتير]")
+    remember(ch.key, "assistant", summary)
+
+
+# ---------- الهضرة مع البوت ----------
+_history = {}  # آخر الهضرة لكل شات (كتمسح ملي السيرفر كيعاود يبدا)
+
+
+def remember(key, role, text):
+    h = _history.setdefault(key, [])
+    if h and h[-1]["role"] == role:
+        h[-1]["content"] += "\n" + text
+    else:
+        h.append({"role": role, "content": text})
+    del h[:-20]
+    while h and h[0]["role"] != "user":
+        h.pop(0)
+
+
+def data_context(limit=15000):
+    parts = []
+    inv = ("آخر INV معمّر", LAST_PATH) if os.path.exists(LAST_PATH) else ("INV (باقي ما تعمّرش)", INV_PATH)
+    for label, path in (inv, ("Suivi transferts", TRANSFERS_PATH)):
+        if os.path.exists(path):
+            parts.append(f"=== {label} ===\n" + sheet_as_text(path)[:limit])
+    return "\n\n".join(parts) or "(ما كاين حتى فيشي دابا)"
+
+
+CHAT_SYSTEM = (
+    "نتا المساعد ديال الستوك ديال مطعم LM DARB (Little Mamma). كتهضر بالدارجة المغربية، "
+    "قصير وواضح، بحال صاحب فالخدمة. كتجاوب على الأسئلة على السلعة، الإنفونتير، الديكالاج، "
+    "والترانسفيرات للبوانات الأخرين ديال LM، غير من الداتا اللي عندك تحت. إلا ما كانتش المعلومة، "
+    "قول ما عنديهاش وقول شنو يصيفط (فيشي INV، Suivi transferts، ولا تصويرة الورقة). "
+    "ما تخترعش الأرقام. القواعد: الرقم اللي ما بانش = 0، الترانسفيرات كتزاد لـ STOCK PHYSIQUE، "
+    "PLATEAU PIZZA × 12 = PATON PIZZA.\n\nالداتا:\n"
+)
+
+
+def on_chat(ch, text):
+    remember(ch.key, "user", text)
+    msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=1200,
+                                 system=CHAT_SYSTEM + data_context(),
+                                 messages=_history[ch.key])
+    reply = "".join(b.text for b in msg.content if b.type == "text").strip() or "…"
+    remember(ch.key, "assistant", reply)
+    ch.text(reply)
 
 
 def xlsx_kind(data, fname):
@@ -456,7 +506,7 @@ def handle_message(msg):
             data, _ = download_media(doc["id"])
             on_xlsx(ch, data, fname)
         elif t == "text":
-            ch.text(HELP)
+            on_chat(ch, msg.get("text", {}).get("body", ""))
     safely(ch, run)
 
 
@@ -488,8 +538,10 @@ def handle_telegram(msg):
                 tg_save_state(chat_id, kind, doc["file_id"], fname)
             else:
                 ch.text("صيفط فيشي xlsx ولا تصويرة ديال الورقة.")
-        else:
-            ch.text(HELP)
+        elif msg.get("text", "").startswith("/start"):
+            ch.text(HELP + "\n\nوتقدر تهضر معايا عادي: سولني على الستوك، الديكالاج، ولا الترانسفيرات 💬")
+        elif msg.get("text"):
+            on_chat(ch, msg["text"])
     safely(ch, run)
 
 
