@@ -1010,6 +1010,27 @@ def wa_setup():
     return out
 
 
+@app.get("/wa/route")
+def wa_route():
+    """كيشوف واش الميساجات ديال الرقم مصيفطين لشي رابط آخر (override)، وكيرجعهم للـ webhook ديالنا."""
+    waba = request.args.get("waba", WABA_ID)
+    me = f"{PUBLIC_URL}/webhook"
+    out = {}
+    try:
+        out["before"] = requests.get(f"{GRAPH}/{PHONE_NUMBER_ID}", headers=wa_headers(), timeout=30,
+                                     params={"fields": "webhook_configuration"}).json()
+        out["set_phone"] = requests.post(f"{GRAPH}/{PHONE_NUMBER_ID}", headers=wa_headers(), timeout=60, json={
+            "webhook_configuration": {"override_callback_uri": me, "verify_token": VERIFY_TOKEN}}).json()
+        out["set_waba"] = requests.post(f"{GRAPH}/{waba}/subscribed_apps", headers=wa_headers(), timeout=60, json={
+            "override_callback_uri": me, "verify_token": VERIFY_TOKEN}).json()
+        out["after"] = requests.get(f"{GRAPH}/{PHONE_NUMBER_ID}", headers=wa_headers(), timeout=30,
+                                    params={"fields": "webhook_configuration"}).json()
+    except Exception as e:  # noqa: BLE001
+        out["error"] = str(e)
+    log_event(f"wa route {json.dumps(out)[:400]}")
+    return out
+
+
 @app.get("/privacy")
 @app.get("/privacy/")
 @app.get("/privacy.html")
