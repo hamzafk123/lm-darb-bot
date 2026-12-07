@@ -1,5 +1,5 @@
 """
-LM DARB - bot ديال الإنفونتير فواتساب.
+LM DARB - bot ديال الإنفونتير فواتساب وتيليغرام.
 
 كيستقبل:
   - تصويرة ديال ورقة الإنفونتير  -> يعمّر STOCK PHYSIQUE فـ INV ويرجّع الفيشي + ملخص
@@ -7,6 +7,7 @@ LM DARB - bot ديال الإنفونتير فواتساب.
   - أي فيشي xlsx آخر -> كيتحفظ كـ موديل INV جديد
 """
 import base64
+import hashlib
 import io
 import json
 import os
@@ -29,6 +30,16 @@ CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
 GRAPH_VERSION = os.environ.get("GRAPH_VERSION", "v21.0")
 # النمر اللي عندهم الحق يستعملو البوت، مفرّقين بفاصلة، بلا + (مثلاً 2126XXXXXXXX)
 ALLOWED_NUMBERS = {n.strip().lstrip("+") for n in os.environ.get("ALLOWED_NUMBERS", "").split(",") if n.strip()}
+
+# تيليغرام: التوكن كتاخدو من @BotFather
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
+# الـ ID ديال الناس اللي عندهم الحق (كيبان ليك ملي تكتب /start للبوت)، مفرّقين بفاصلة
+ALLOWED_TELEGRAM_IDS = {i.strip() for i in os.environ.get("ALLOWED_TELEGRAM_IDS", "").split(",") if i.strip()}
+TELEGRAM_SECRET = os.environ.get("TELEGRAM_SECRET") or (
+    hashlib.sha256(TELEGRAM_TOKEN.encode()).hexdigest()[:40] if TELEGRAM_TOKEN else "")
+PUBLIC_URL = (os.environ.get("PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL", "")).rstrip("/")
+TG_API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
+TG_FILES = f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}"
 
 GRAPH = f"https://graph.facebook.com/{GRAPH_VERSION}"
 DATA_DIR = os.environ.get("DATA_DIR", "/tmp/lm-darb")
@@ -76,6 +87,52 @@ def download_media(media_id):
     f = requests.get(info["url"], headers=wa_headers(), timeout=60)
     f.raise_for_status()
     return f.content, info.get("mime_type", "")
+
+
+class WhatsAppChat:
+    def __init__(self, to):
+        self.to = to
+
+    def text(self, body):
+        send_text(self.to, body)
+
+    def document(self, data, filename):
+        send_document(self.to, data, filename)
+
+
+# ---------- تيليغرام ----------
+class TelegramChat:
+    def __init__(self, chat_id):
+        self.chat_id = chat_id
+
+    def text(self, body):
+        for i in range(0, len(body), 4000):  # تيليغرام كيقبل حتى 4096 حرف
+            requests.post(f"{TG_API}/sendMessage", json={
+                "chat_id": self.chat_id, "text": body[i:i + 4000]}, timeout=30)
+
+    def document(self, data, filename):
+        requests.post(f"{TG_API}/sendDocument", data={"chat_id": self.chat_id}, files={
+            "document": (filename, data,
+                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            timeout=60).raise_for_status()
+
+
+def tg_download(file_id):
+    r = requests.get(f"{TG_API}/getFile", params={"file_id": file_id}, timeout=30)
+    r.raise_for_status()
+    path = r.json()["result"]["file_path"]
+    f = requests.get(f"{TG_FILES}/{path}", timeout=60)
+    f.raise_for_status()
+    return f.content
+
+
+def tg_set_webhook():
+    if not (TELEGRAM_TOKEN and PUBLIC_URL):
+        return "ناقص TELEGRAM_TOKEN ولا PUBLIC_URL"
+    r = requests.post(f"{TG_API}/setWebhook", json={
+        "url": f"{PUBLIC_URL}/telegram", "secret_token": TELEGRAM_SECRET,
+        "allowed_updates": ["message"], "drop_pending_updates": True}, timeout=30)
+    return r.text
 
 
 # ---------- قراية الإكسيل ----------
@@ -265,37 +322,84 @@ def process_inventory(img_bytes, mime):
     return out.getvalue(), "\n".join(lines)
 
 
+HELP = ("سلام 👋 صيفط ليا:\n1) فيشي INV (xlsx)\n2) فيشي Suivi transferts إلا كان\n"
+        "3) التصويرة ديال ورقة الإنفونتير")
+
+
+def on_image(ch, data, mime):
+    ch.text("⏳ كنقرا الورقة...")
+    file_bytes, summary = process_inventory(data, mime)
+    if file_bytes:
+        ch.document(file_bytes, f"INV LM DARB {datetime.now():%Y-%m-%d}.xlsx")
+    ch.text(summary)
+
+
+def on_xlsx(ch, data, fname):
+    if "transf" in fname.lower():
+        open(TRANSFERS_PATH, "wb").write(data)
+        ch.text("✅ تحفظ فيشي Suivi transferts. صيفط دابا التصويرة ديال الإنفونتير.")
+    else:
+        open(INV_PATH, "wb").write(data)
+        ch.text("✅ تحفظ فيشي INV. صيفط دابا التصويرة ديال الإنفونتير.")
+
+
+def safely(ch, fn, *args):
+    try:
+        fn(ch, *args)
+    except Exception as e:  # noqa: BLE001
+        app.logger.exception("error")
+        ch.text(f"❌ وقع مشكل: {e}")
+
+
 def handle_message(msg):
     sender = msg.get("from", "")
     if ALLOWED_NUMBERS and sender not in ALLOWED_NUMBERS:
         return
-    try:
+    ch = WhatsAppChat(sender)
+
+    def run(ch):
         t = msg.get("type")
         if t == "image":
-            send_text(sender, "⏳ كنقرا الورقة...")
             data, mime = download_media(msg["image"]["id"])
-            file_bytes, summary = process_inventory(data, mime)
-            if file_bytes:
-                send_document(sender, file_bytes, f"INV LM DARB {datetime.now():%Y-%m-%d}.xlsx")
-            send_text(sender, summary)
+            on_image(ch, data, mime)
         elif t == "document":
             doc = msg["document"]
             fname = doc.get("filename", "")
             if not fname.lower().endswith((".xlsx", ".xlsm")):
-                send_text(sender, "صيفط فيشي xlsx ولا تصويرة ديال الورقة.")
+                ch.text("صيفط فيشي xlsx ولا تصويرة ديال الورقة.")
                 return
             data, _ = download_media(doc["id"])
-            if "transf" in fname.lower():
-                open(TRANSFERS_PATH, "wb").write(data)
-                send_text(sender, "✅ تحفظ فيشي Suivi transferts. صيفط دابا التصويرة ديال الإنفونتير.")
-            else:
-                open(INV_PATH, "wb").write(data)
-                send_text(sender, "✅ تحفظ فيشي INV. صيفط دابا التصويرة ديال الإنفونتير.")
+            on_xlsx(ch, data, fname)
         elif t == "text":
-            send_text(sender, "سلام 👋 صيفط ليا:\n1) فيشي INV (xlsx)\n2) فيشي Suivi transferts إلا كان\n3) التصويرة ديال ورقة الإنفونتير")
-    except Exception as e:  # noqa: BLE001
-        app.logger.exception("error")
-        send_text(sender, f"❌ وقع مشكل: {e}")
+            ch.text(HELP)
+    safely(ch, run)
+
+
+def handle_telegram(msg):
+    chat_id = msg["chat"]["id"]
+    user_id = str(msg.get("from", {}).get("id", ""))
+    ch = TelegramChat(chat_id)
+    if user_id not in ALLOWED_TELEGRAM_IDS and str(chat_id) not in ALLOWED_TELEGRAM_IDS:
+        ch.text(f"⛔ ما عندكش الحق تستعمل هاد البوت.\nالـ ID ديالك: {user_id}\n"
+                "إلا كنتي انت المول، زيدو فـ ALLOWED_TELEGRAM_IDS فـ Render.")
+        return
+
+    def run(ch):
+        if msg.get("photo"):
+            on_image(ch, tg_download(msg["photo"][-1]["file_id"]), "image/jpeg")
+        elif msg.get("document"):
+            doc = msg["document"]
+            fname = doc.get("file_name", "")
+            mime = doc.get("mime_type", "")
+            if mime.startswith("image/"):  # تصويرة مصيفطة كـ fichier (بلا ضغط، أحسن للقراية)
+                on_image(ch, tg_download(doc["file_id"]), mime)
+            elif fname.lower().endswith((".xlsx", ".xlsm")):
+                on_xlsx(ch, tg_download(doc["file_id"]), fname)
+            else:
+                ch.text("صيفط فيشي xlsx ولا تصويرة ديال الورقة.")
+        else:
+            ch.text(HELP)
+    safely(ch, run)
 
 
 # ---------- Webhook ----------
@@ -320,13 +424,43 @@ def incoming():
     return "ok", 200  # كنجاوبو Meta بالزربة باش ما تعاودش تصيفط
 
 
+@app.post("/telegram")
+def telegram_incoming():
+    if not TELEGRAM_TOKEN or request.headers.get("X-Telegram-Bot-Api-Secret-Token") != TELEGRAM_SECRET:
+        return "forbidden", 403
+    upd = request.get_json(silent=True) or {}
+    msg = upd.get("message")
+    if msg:
+        with _lock:
+            key = f"tg{upd.get('update_id')}"
+            if key in _seen_ids:
+                return "ok", 200
+            _seen_ids.add(key)
+        threading.Thread(target=handle_telegram, args=(msg,), daemon=True).start()
+    return "ok", 200
+
+
+@app.get("/telegram/setup")
+def telegram_setup():
+    return tg_set_webhook()
+
+
 @app.get("/")
 def health():
-    missing = [k for k, v in {"WHATSAPP_TOKEN": WHATSAPP_TOKEN, "PHONE_NUMBER_ID": PHONE_NUMBER_ID,
-                               "VERIFY_TOKEN": VERIFY_TOKEN, "ANTHROPIC_API_KEY": ANTHROPIC_API_KEY}.items() if not v]
-    if missing:
-        return "LM DARB bot خدام ✅ ولكن ناقصين: " + ", ".join(missing)
-    return "LM DARB bot خدام ✅"
+    lines = ["LM DARB bot خدام ✅"]
+    if not ANTHROPIC_API_KEY:
+        lines.append("ناقص: ANTHROPIC_API_KEY")
+    lines.append("Telegram: " + ("✅" if TELEGRAM_TOKEN else "❌ ناقص TELEGRAM_TOKEN")
+                 + ("" if ALLOWED_TELEGRAM_IDS or not TELEGRAM_TOKEN else " (ناقص ALLOWED_TELEGRAM_IDS)"))
+    wa_missing = [k for k, v in {"WHATSAPP_TOKEN": WHATSAPP_TOKEN, "PHONE_NUMBER_ID": PHONE_NUMBER_ID,
+                                  "VERIFY_TOKEN": VERIFY_TOKEN}.items() if not v]
+    lines.append("WhatsApp: " + ("✅" if not wa_missing else "❌ ناقصين " + ", ".join(wa_missing)))
+    return "<br>".join(lines)
+
+
+# كنربطو الويبهوك ديال تيليغرام أوتوماتيكيا ملي السيرفر كيبدا
+if TELEGRAM_TOKEN and PUBLIC_URL:
+    threading.Thread(target=lambda: app.logger.info(tg_set_webhook()), daemon=True).start()
 
 
 if __name__ == "__main__":

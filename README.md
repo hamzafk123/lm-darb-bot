@@ -1,8 +1,17 @@
-# LM DARB bot (واتساب)
+# LM DARB bot (تيليغرام + واتساب)
 
 بوت كيعمّر فيشي INV LM DARB من تصويرة ديال ورقة الإنفونتير، كيزيد الترانسفيرات، وكيقولّك فين كاين الديكالاج.
 
-## كيفاش كيتستعمل فواتساب
+## تيليغرام (الأسهل)
+1. فتيليغرام، حل **@BotFather** ← `/newbot` ← عطيه سمية (مثلاً `LM DARB Stock`) ← ياخدك **token**.
+2. فـ Render ← Environment، زيد `TELEGRAM_TOKEN` = التوكن، و `ANTHROPIC_API_KEY`. دير Save (كيعاود يدير deploy).
+3. حل البوت ديالك فتيليغرام وكتب `/start` ← غادي يقولّك **الـ ID ديالك**.
+4. زيد `ALLOWED_TELEGRAM_IDS` = داك الرقم (ولا بزاف مفرّقين بفاصلة). Save.
+5. سالينا ✅ — الويبهوك كيتربط بوحدو. إلا ما خدمش، حل `https://<السيرفر>.onrender.com/telegram/setup`.
+
+نصيحة: صيفط التصويرة كـ **Fichier** (ماشي Photo) باش ما تتضغطش وتتقرا مزيان.
+
+## كيفاش كيتستعمل (تيليغرام ولا واتساب)
 1. صيفط فيشي **INV** (xlsx) مرة وحدة.
 2. إلا كان، صيفط فيشي **Suivi transferts** (خاص السمية ديالو يكون فيها `transfert`).
 3. صيفط **التصويرة ديال الورقة** ← يرجّع ليك الفيشي معمّر + ملخص.
@@ -10,9 +19,13 @@
 القواعد: الرقم اللي ما بانش = 0، الترانسفيرات كيتزادو لـ STOCK PHYSIQUE، PLATEAU PIZZA × 12 ← PATON PIZZA، والسلعة اللي ما كايناش فالإنفونتير كتتجاهل.
 
 ## Environment (Render)
+واتساب اختياري: إلا خدمتي غير بتيليغرام، خلي متغيرات واتساب خاويين.
+
 | المتغير | منين تجيبو |
 |---|---|
 | `ANTHROPIC_API_KEY` | console.anthropic.com ← API Keys |
+| `TELEGRAM_TOKEN` | @BotFather فتيليغرام |
+| `ALLOWED_TELEGRAM_IDS` | الـ ID اللي كيعطيك البوت ملي تكتب `/start` |
 | `WHATSAPP_TOKEN` | Meta ← WhatsApp ← API Setup (ديرو permanent token من System User) |
 | `PHONE_NUMBER_ID` | Meta ← WhatsApp ← API Setup |
 | `VERIFY_TOKEN` | كلمة سرية تختارها انت |
