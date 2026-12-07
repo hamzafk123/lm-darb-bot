@@ -965,6 +965,31 @@ def telegram_status():
     return info
 
 
+PRIVACY_HTML = """<!doctype html><html lang="fr"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>LM DARB Bot - Politique de confidentialité</title>
+<body style="font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px;line-height:1.6">
+<h1>Politique de confidentialité - LM DARB Bot</h1>
+<p>Dernière mise à jour : 7 décembre 2026</p>
+<p>LM DARB Bot est un outil interne du restaurant LM DARB, utilisé par son personnel pour la gestion du stock
+(inventaire, transferts entre points de vente LM et marchandises reçues) via WhatsApp et Telegram.</p>
+<h2>Données traitées</h2>
+<ul><li>Le numéro de téléphone ou l'identifiant Telegram des utilisateurs autorisés, pour répondre à leurs messages.</li>
+<li>Les messages, photos de fiches d'inventaire et fichiers (Excel, PDF) envoyés au bot, uniquement pour produire les fiches de stock demandées.</li></ul>
+<h2>Utilisation</h2>
+<p>Les données servent uniquement à remplir et analyser les fiches de stock du restaurant. Elles ne sont ni vendues,
+ni utilisées à des fins publicitaires. Le contenu des messages est traité par un service d'IA (Anthropic) pour lire les fiches et répondre.</p>
+<h2>Conservation</h2>
+<p>Les fichiers sont conservés temporairement sur le serveur et peuvent être supprimés à tout moment par l'utilisateur (commande /reset).</p>
+<h2>Contact</h2>
+<p>Pour toute question ou demande de suppression : hamzafakraoui1a@gmail.com</p>
+</body></html>"""
+
+
+@app.get("/privacy")
+def privacy():
+    return PRIVACY_HTML
+
+
 @app.get("/")
 def health():
     lines = ["LM DARB bot خدام ✅"]
