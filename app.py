@@ -112,6 +112,7 @@ class WhatsAppChat:
 
     def document(self, data, filename):
         send_document(self.to, data, filename)
+        return None
 
     def button(self, body, label, url):
         self.text(f"{body}\n\n{label}:\n{url}")
@@ -840,11 +841,15 @@ def handle_message(msg):
         elif t == "document":
             doc = msg["document"]
             fname = doc.get("filename", "")
-            if not fname.lower().endswith((".xlsx", ".xlsm")):
-                ch.text("صيفط فيشي xlsx ولا تصويرة ديال الورقة.")
-                return
-            data, _ = download_media(doc["id"])
-            on_xlsx(ch, data, fname)
+            data, mime = download_media(doc["id"])
+            if fname.lower().endswith((".xlsx", ".xlsm")):
+                on_xlsx(ch, data, fname)
+            elif fname.lower().endswith(".pdf") or mime == "application/pdf":
+                on_pdf(ch, data, fname)
+            elif mime.startswith("image/"):
+                on_image(ch, data, mime)
+            else:
+                ch.text("صيفط فيشي xlsx، PDF ديال السلعة اللي دخلات، ولا تصويرة ديال الورقة.")
         elif t == "text":
             on_chat(ch, msg.get("text", {}).get("body", ""))
     safely(ch, run)
