@@ -912,6 +912,11 @@ def incoming():
     body = request.get_json(silent=True) or {}
     kinds = [c.get("field") for e in body.get("entry", []) for c in e.get("changes", [])]
     log_event(f"wa webhook {kinds}")
+    for e in body.get("entry", []):
+        for c in e.get("changes", []):
+            for st in c.get("value", {}).get("statuses", []):
+                errs = "; ".join(f"{x.get('code')} {x.get('title')}" for x in st.get("errors", []))
+                log_event(f"wa status {st.get('status')} to ...{str(st.get('recipient_id'))[-4:]} {errs}")
     for entry in body.get("entry", []):
         for change in entry.get("changes", []):
             for msg in change.get("value", {}).get("messages", []):
