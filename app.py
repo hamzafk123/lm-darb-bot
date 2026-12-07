@@ -49,6 +49,7 @@ DATA_DIR = os.environ.get("DATA_DIR", "/tmp/lm-darb")
 os.makedirs(DATA_DIR, exist_ok=True)
 INV_PATH = os.path.join(DATA_DIR, "INV.xlsx")
 LAST_PATH = os.path.join(DATA_DIR, "INV_dernier.xlsx")  # آخر فيشي تعمّر
+LAST_DATE = None
 TRANSFERS_PATH = os.path.join(DATA_DIR, "transferts.xlsx")
 DEFAULT_INV = os.path.join(os.path.dirname(__file__), "templates", "INV.xlsx")
 
@@ -361,7 +362,9 @@ def read_count_photo(img_bytes, mime, product_names):
         "ما تحطش فـ counts السلعة اللي ما كايناش أصلا فالتصويرة.\n"
         "إلا كانت شي سلعة فالتصويرة مكتوب حداها رقم وما كايناش فاللائحة، حطها فـ unmatched (الخاوية لا).\n"
         "جاوب غير بـ JSON بهاد الشكل، بلا حتى كلام آخر:\n"
-        '{"counts": {"<السمية من اللائحة>": <رقم>}, "unclear": ["<السمية>"], "unmatched": ["<كيفما مكتوبة فالتصويرة>"]}'
+        "إلا كان مكتوب التاريخ فالورقة، عطيه فـ date بشكل DD/MM/YYYY (إلا ما كانش، null).\n"
+        '{"counts": {"<السمية من اللائحة>": <رقم>}, "unclear": ["<السمية>"], "unmatched": ["<كيفما مكتوبة فالتصويرة>"], '
+        '"date": "<DD/MM/YYYY ولا null>"}'
     )
     return ask_json([
         {"type": "image", "source": {"type": "base64", "media_type": mime or "image/jpeg",
@@ -400,6 +403,44 @@ def to_num(v):
 
 def fmt(x):
     return str(int(x)) if float(x).is_integer() else f"{x:.2f}"
+
+
+DATE_RE = re.compile(r"(\d{1,2})\s*[/.\-]\s*(\d{1,2})\s*[/.\-]\s*(\d{2,4})")
+
+
+def parse_date(txt):
+    m = DATE_RE.search(str(txt or ""))
+    if not m:
+        return None
+    d, mo, y = (int(x) for x in m.groups())
+    y = y + 2000 if y < 100 else y
+    try:
+        return datetime(y, mo, d)
+    except ValueError:
+        return None
+
+
+def find_date_cell(ws, header_row):
+    """كيلقى الخانة ديال التاريخ فوق العناوين: تاريخ، نص بحال 06/12/26، ولا حدا كلمة DATE."""
+    for row in ws.iter_rows(min_row=1, max_row=max(header_row, 1)):
+        for c in row:
+            if isinstance(c.value, datetime) or (isinstance(c.value, str) and DATE_RE.search(c.value)):
+                return c
+    for row in ws.iter_rows(min_row=1, max_row=max(header_row, 1)):
+        for c in row:
+            if isinstance(c.value, str) and norm(c.value).startswith("date"):
+                return ws.cell(c.row, c.column + 1)
+    return None
+
+
+def set_date(cell, when):
+    old = cell.value
+    if isinstance(old, str) and DATE_RE.search(old):
+        y = f"{when:%y}" if len(DATE_RE.search(old).group(3)) == 2 else f"{when:%Y}"
+        cell.value = DATE_RE.sub(f"{when:%d/%m}/{y}", old, count=1)
+    else:
+        cell.value = when
+        cell.number_format = "DD/MM/YYYY"
 
 
 def process_inventory(img_bytes, mime, store_names=()):
@@ -460,10 +501,19 @@ def process_inventory(img_bytes, mime, store_names=()):
                     ec.value = e
     ecarts.sort(key=lambda x: x[1])
 
+    # التاريخ: من الورقة، ولا اليوم
+    when = parse_date(photo.get("date")) or datetime.now()
+    date_cell = find_date_cell(ws, lay["header_row"])
+    if date_cell is not None:
+        set_date(date_cell, when)
+    global LAST_DATE
+    LAST_DATE = when
+
     out = io.BytesIO()
     wb.save(out)
 
-    lines = [f"✅ تعمّرو {filled} ديال السلعة فـ STOCK PHYSIQUE."]
+    lines = [f"✅ تعمّرو {filled} ديال السلعة فـ STOCK PHYSIQUE.",
+             f"📅 التاريخ: {when:%d/%m/%Y}" + ("" if date_cell is not None else " (ما لقيتش خانة التاريخ فالفيشي)")]
     if added:
         lines.append("\n📦 الترانسفيرات اللي تزادو:")
         lines += [f"- {n}: {fmt(counts.get(n, 0))} + {fmt(q)} = {fmt(counts.get(n, 0) + q)}" for n, q in added.items()]
@@ -505,7 +555,7 @@ def on_image(ch, data, mime):
     file_bytes, summary, owed = process_inventory(data, mime, list(stores))
     if file_bytes:
         open(LAST_PATH, "wb").write(file_bytes)
-        ch.document(file_bytes, f"INV LM DARB {datetime.now():%Y-%m-%d}.xlsx")
+        ch.document(file_bytes, f"INV_LM_DARB_LE_{(LAST_DATE or datetime.now()):%d_%m}.xlsx")
     ch.text(summary)
     remember(ch.key, "user", "[صيفطت تصويرة ديال ورقة الإنفونتير]")
     remember(ch.key, "assistant", summary)
