@@ -74,10 +74,11 @@ def wa_headers():
 
 def send_text(to, body):
     for i in range(0, len(body), 4000):  # واتساب كيقبل حتى 4096 حرف
-        requests.post(f"{GRAPH}/{PHONE_NUMBER_ID}/messages", headers=wa_headers(), json={
+        r = requests.post(f"{GRAPH}/{PHONE_NUMBER_ID}/messages", headers=wa_headers(), json={
             "messaging_product": "whatsapp", "to": to, "type": "text",
             "text": {"body": body[i:i + 4000]},
         }, timeout=30)
+        log_event(f"wa send {r.status_code} {'' if r.ok else r.text[:200]}")
 
 
 def send_document(to, data, filename):
@@ -829,7 +830,10 @@ def safely(ch, fn, *args):
 
 def handle_message(msg):
     sender = msg.get("from", "")
+    log_event(f"wa incoming from ...{sender[-4:]} type={msg.get('type')}")
     if ALLOWED_NUMBERS and sender not in ALLOWED_NUMBERS:
+        log_event(f"wa REJECTED ...{sender[-4:]} (ماشي فـ ALLOWED_NUMBERS)")
+        send_text(sender, f"⛔ ما عندكش الحق تستعمل هاد البوت.\nالرقم ديالك: {sender}\nزيدو فـ ALLOWED_NUMBERS فـ Render.")
         return
     ch = WhatsAppChat(sender)
 
@@ -906,6 +910,8 @@ def verify():
 @app.post("/webhook")
 def incoming():
     body = request.get_json(silent=True) or {}
+    kinds = [c.get("field") for e in body.get("entry", []) for c in e.get("changes", [])]
+    log_event(f"wa webhook {kinds}")
     for entry in body.get("entry", []):
         for change in entry.get("changes", []):
             for msg in change.get("value", {}).get("messages", []):
