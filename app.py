@@ -787,9 +787,27 @@ def on_chat(ch, text):
         delete_data(ch, COMMANDS[cmd])
         ch.text(f"🗑️ تمسح ({COMMANDS[cmd]}). صيفط الفيشيات الجداد ملي تبغي.")
         return
+    with _chat_lock(ch.key):  # ميساج وحدة فالمرة لكل شات، باش الهضرة ما تتخلطش
+        _on_chat(ch, text)
+
+
+_chat_locks = {}
+
+
+def _chat_lock(key):
+    with _lock:
+        return _chat_locks.setdefault(key, threading.Lock())
+
+
+def _on_chat(ch, text):
     restore_files(ch)
     remember(ch.key, "user", text)
-    messages = list(get_history(ch.key))
+    messages = [dict(m) for m in get_history(ch.key)]
+    # Claude خاص الهضرة تبدا وتسالي بميساج ديال المستعمل
+    while messages and messages[0]["role"] != "user":
+        messages.pop(0)
+    if not messages or messages[-1]["role"] != "user":
+        messages.append({"role": "user", "content": text})
     for _ in range(4):
         msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=1200, tools=[DELETE_TOOL, STORE_TOOL],
                                      system=CHAT_SYSTEM + data_context() + stores_context(ch), messages=messages)
