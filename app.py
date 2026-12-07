@@ -119,7 +119,7 @@ class TelegramChat:
         for i in range(0, len(body), 4000):  # تيليغرام كيقبل حتى 4096 حرف
             r = requests.post(f"{TG_API}/sendMessage", json={
                 "chat_id": self.chat_id, "text": body[i:i + 4000]}, timeout=30)
-            log_event(f"send {r.status_code} {'' if r.ok else r.text[:150]}")
+            log_event(f"send {r.status_code} {body[i:i + 60]!r} {'' if r.ok else r.text[:150]}")
             if not r.ok:
                 app.logger.error("telegram sendMessage %s: %s", r.status_code, r.text)
 
@@ -142,6 +142,7 @@ def tg_download(file_id):
 # ---- الذاكرة: Render الفابور كيمسح الفيشيات ملي كيعاود يبدا، ولكن تيليغرام كيحتافظ بيهم.
 # كنحفظو الـ file_id ديال INV و Suivi transferts فميساج مثبّت (📌) فالشات، ومنو كنرجعوهم.
 STATE_TAG = "#state "
+_state_lock = threading.Lock()  # جوج فيشيات مصيفطين مع بعض ما يمسحوش بعضياتهم
 
 
 def tg_get_state(chat_id):
@@ -157,6 +158,11 @@ def tg_get_state(chat_id):
 
 
 def tg_save_state(chat_id, kind, file_id, fname):
+    with _state_lock:
+        _tg_save_state(chat_id, kind, file_id, fname)
+
+
+def _tg_save_state(chat_id, kind, file_id, fname):
     state = tg_get_state(chat_id)
     state[kind] = {"id": file_id, "name": fname}
     labels = {"inv": "INV", "transferts": "Suivi transferts"}
@@ -443,6 +449,8 @@ def handle_message(msg):
 
 def handle_telegram(msg):
     log_event(f"handle start {msg.get('message_id')}")
+    if not any(k in msg for k in ("text", "photo", "document")):
+        return  # ميساجات ديال السيستيم (بحال 📌 تثبيت) ما كنجاوبوش عليهم
     chat_id = msg["chat"]["id"]
     user_id = str(msg.get("from", {}).get("id", ""))
     ch = TelegramChat(chat_id)
