@@ -33,3 +33,13 @@
 
 ## ملاحظة
 فـ Render الفابور، الفيشيات اللي كتصيفط كيتمسحو ملي السيرفر كيعاود يبدا. باش يبقى INV ديما، حطّو فـ `templates/INV.xlsx` وسط الريبو.
+
+## الذاكرة الدايمة (DATABASE_URL)
+بلا داتا بيز، Render الفابور كيمسح الفيشيات ملي كيعاود يبدا. مع داتا بيز Postgres فابور، البوت كيحفظ:
+الفيشيات (INV، Suivi، Entrées، آخر إنفونتير)، كل إنفونتير بالتاريخ ديالو، المحلات، والهضرة.
+
+1. صايب حساب فابور فـ **neon.tech** ← Create project (Region: Europe).
+2. كوبي الـ **Connection string** (كتبدا بـ `postgresql://...`).
+3. فـ Render ← Environment ← `DATABASE_URL` = داك الرابط ← Save.
+
+`/reset_tarikh` كيمسح تاريخ الإنفونتيرات.

@@ -21,6 +21,8 @@ from datetime import datetime
 
 import anthropic
 import requests
+
+import db
 from flask import Flask, request
 from openpyxl import load_workbook
 
@@ -218,6 +220,10 @@ def norm_phone(p):
 
 
 def get_stores(ch):
+    if db.enabled():  # المحلات مشتركين بين تيليغرام وواتساب
+        if "db" not in _stores:
+            _stores["db"] = db.kv_get("stores", {}) or {}
+        return _stores["db"]
     chat_id = getattr(ch, "chat_id", None)
     if ch.key not in _stores and chat_id:
         _stores[ch.key] = tg_get_state(chat_id).get("stores", {})
@@ -225,6 +231,10 @@ def get_stores(ch):
 
 
 def set_stores(ch, stores):
+    if db.enabled():
+        _stores["db"] = stores
+        db.kv_set("stores", stores)
+        return
     _stores[ch.key] = stores
     chat_id = getattr(ch, "chat_id", None)
     if chat_id:
@@ -266,16 +276,46 @@ def match_store(name, stores):
     return None
 
 
-def tg_restore_files(chat_id):
-    """إلا تمسحو الفيشيات من السيرفر، كنرجعوهم من الميساج المثبّت."""
-    need = {"inv": INV_PATH, "transferts": TRANSFERS_PATH, "entrees": ENTREES_PATH}
-    if all(os.path.exists(p) for p in need.values()):
+KIND_PATHS = {"inv": INV_PATH, "transferts": TRANSFERS_PATH, "entrees": ENTREES_PATH, "dernier": LAST_PATH}
+
+
+def persist_file(kind, name, data):
+    """كيحفظ الفيشي فالسيرفر، وفالداتا بيز إلا كانت."""
+    open(KIND_PATHS[kind], "wb").write(data)
+    if db.enabled():
+        try:
+            db.put_file(kind, name, data)
+        except Exception:  # noqa: BLE001
+            app.logger.exception("db put_file")
+
+
+def restore_files(ch):
+    """إلا تمسحو الفيشيات من السيرفر، كنرجعوهم من الداتا بيز (ولا من الميساج المثبّت 📌)."""
+    if all(os.path.exists(p) for p in KIND_PATHS.values()):
+        return
+    if db.enabled():
+        for kind, path in KIND_PATHS.items():
+            if not os.path.exists(path):
+                try:
+                    _, data = db.get_file(kind)
+                    if data:
+                        open(path, "wb").write(data)
+                        log_event(f"restored {kind} (db)")
+                except Exception:  # noqa: BLE001
+                    app.logger.exception("db get_file")
+        return
+    chat_id = getattr(ch, "chat_id", None)
+    if not chat_id:
         return
     state = tg_get_state(chat_id)
-    for kind, path in need.items():  # noqa
-        if not os.path.exists(path) and kind in state:
+    for kind, path in KIND_PATHS.items():
+        if kind in state and not os.path.exists(path):
             open(path, "wb").write(tg_download(state[kind]["id"]))
             log_event(f"restored {kind}")
+
+
+def tg_restore_files(chat_id):
+    restore_files(TelegramChat(chat_id))
 
 
 def tg_set_webhook():
@@ -451,7 +491,7 @@ def set_date(cell, when):
 def process_inventory(img_bytes, mime, store_names=()):
     path = INV_PATH if os.path.exists(INV_PATH) else DEFAULT_INV
     if not os.path.exists(path):
-        return None, "ما عنديش فيشي INV. صيفط ليا الفيشي xlsx ديال INV LM DARB عاد صيفط التصويرة.", {}
+        return None, "ما عنديش فيشي INV. صيفط ليا الفيشي xlsx ديال INV LM DARB عاد صيفط التصويرة.", {}, []
 
     wb = load_workbook(path)                      # باش نحافظو على الفورميلات
     wb_vals = load_workbook(path, data_only=True)  # باش نقراو القيم المحسوبة
@@ -462,7 +502,7 @@ def process_inventory(img_bytes, mime, store_names=()):
             ws, wsv = s, wb_vals[s.title]
             break
     if not lay:
-        return None, "ما لقيتش عمود STOCK PHYSIQUE فالفيشي INV.", {}
+        return None, "ما لقيتش عمود STOCK PHYSIQUE فالفيشي INV.", {}, []
 
     products = inv_products(ws, lay)
     names = [n for _, n in products]
@@ -547,7 +587,9 @@ def process_inventory(img_bytes, mime, store_names=()):
         if ln.get("inv_name") in empty and ln.get("store") and q:
             owed.setdefault(ln["store"], {}).setdefault(ln.get("item") or ln["inv_name"], 0)
             owed[ln["store"]][ln.get("item") or ln["inv_name"]] += q
-    return out.getvalue(), "\n".join(lines), owed
+    record = [(n, counts.get(n), added.get(n, 0), counts.get(n, 0) + added.get(n, 0))
+              for n in row_of if n in counts or n in added]
+    return out.getvalue(), "\n".join(lines), owed, record
 
 
 HELP = ("سلام 👋 صيفط ليا:\n1) فيشي INV (xlsx)\n2) فيشي Suivi transferts إلا كان\n"
@@ -557,10 +599,17 @@ HELP = ("سلام 👋 صيفط ليا:\n1) فيشي INV (xlsx)\n2) فيشي Sui
 def on_image(ch, data, mime):
     ch.text("⏳ كنقرا الورقة...")
     stores = get_stores(ch)
-    file_bytes, summary, owed = process_inventory(data, mime, list(stores))
+    file_bytes, summary, owed, record = process_inventory(data, mime, list(stores))
     if file_bytes:
-        open(LAST_PATH, "wb").write(file_bytes)
-        ch.document(file_bytes, f"INV_LM_DARB_LE_{(LAST_DATE or datetime.now()):%d_%m}.xlsx")
+        fname = f"INV_LM_DARB_LE_{(LAST_DATE or datetime.now()):%d_%m}.xlsx"
+        persist_file("dernier", fname, file_bytes)
+        ch.document(file_bytes, fname)
+        if db.enabled() and record:
+            try:
+                db.save_inventory(f"{(LAST_DATE or datetime.now()):%Y-%m-%d}", record, summary)
+                summary += "\n\n💾 تحفظ فالتاريخ."
+            except Exception:  # noqa: BLE001
+                app.logger.exception("db save_inventory")
     ch.text(summary)
     remember(ch.key, "user", "[صيفطت تصويرة ديال ورقة الإنفونتير]")
     remember(ch.key, "assistant", summary)
@@ -591,8 +640,17 @@ def send_requests(ch, owed, stores):
 _history = {}  # آخر الهضرة لكل شات (كتمسح ملي السيرفر كيعاود يبدا)
 
 
+def get_history(key):
+    if key not in _history and db.enabled():
+        try:
+            _history[key] = db.kv_get(f"hadra:{key}", []) or []
+        except Exception:  # noqa: BLE001
+            app.logger.exception("db history")
+    return _history.setdefault(key, [])
+
+
 def remember(key, role, text):
-    h = _history.setdefault(key, [])
+    h = get_history(key)
     if h and h[-1]["role"] == role:
         h[-1]["content"] += "\n" + text
     else:
@@ -600,6 +658,11 @@ def remember(key, role, text):
     del h[:-20]
     while h and h[0]["role"] != "user":
         h.pop(0)
+    if db.enabled():
+        try:
+            db.kv_set(f"hadra:{key}", h)
+        except Exception:  # noqa: BLE001
+            app.logger.exception("db save history")
 
 
 def data_context(limit=15000):
@@ -612,7 +675,26 @@ def data_context(limit=15000):
                 parts.append(f"=== {label} ===\n" + sheet_as_text(path)[:limit])
             except Exception as e:  # noqa: BLE001
                 parts.append(f"=== {label} === (ما قدرتش نقراه: {e})")
-    return "\n\n".join(parts) or "(ما كاين حتى فيشي دابا)"
+    parts.append(history_context())
+    return "\n\n".join(p for p in parts if p) or "(ما كاين حتى فيشي دابا)"
+
+
+def history_context(n=8):
+    """جدول صغير ديال آخر الإنفونتيرات (STOCK PHYSIQUE) باش البوت يجاوب على الاستهلاك والتطور."""
+    if not db.enabled():
+        return ""
+    try:
+        invs = db.recent_inventories(n)
+    except Exception:  # noqa: BLE001
+        app.logger.exception("db history_context")
+        return ""
+    if not invs:
+        return "=== تاريخ الإنفونتير ===\n(باقي حتى إنفونتير محفوظ)"
+    invs = list(reversed(invs))  # من القديم للجديد
+    items = sorted({i for *_, m in invs for i in m})
+    head = "Article | " + " | ".join(d for _, d, _, _ in invs)
+    rows = [f"{i} | " + " | ".join(fmt(m[i]) if m.get(i) is not None else "-" for *_, m in invs) for i in items]
+    return "=== تاريخ الإنفونتير (STOCK PHYSIQUE، من القديم للجديد) ===\n" + head + "\n" + "\n".join(rows)
 
 
 CHAT_SYSTEM = (
@@ -620,6 +702,7 @@ CHAT_SYSTEM = (
     "قصير وواضح، بحال صاحب فالخدمة. كتجاوب على الأسئلة على السلعة، الإنفونتير، الديكالاج، السلعة اللي دخلات (Entrées)، "
     "والترانسفيرات للبوانات الأخرين ديال LM، غير من الداتا اللي عندك تحت. إلا ما كانتش المعلومة، "
     "قول ما عنديهاش وقول شنو يصيفط (فيشي INV، Suivi transferts، ولا تصويرة الورقة). "
+    "عندك حتى تاريخ الإنفونتيرات اللي فاتو: استعملو للاستهلاك والتطور (مثلا شحال نقص POLLO هاد السيمانة). "
     "ما تخترعش الأرقام. القواعد: الرقم اللي ما بانش = 0، الترانسفيرات كتزاد لـ STOCK PHYSIQUE، "
     "PLATEAU PIZZA × 12 = PATON PIZZA. إلا طلب منك تمسح شي داتا قديمة (Suivi، INV، آخر إنفونتير، "
     "الهضرة، ولا كلشي)، استعمل delete_data وقولو شنو تمسح. إلا ما كانش واضح شنو بغا يمسح، سولو قبل. "
@@ -644,21 +727,34 @@ DELETE_TOOL = {
     "description": (
         "يمسح الداتا القديمة ديال البوت. استعملو غير ملي المستعمل كيطلب بوضوح يمسح شي حاجة. "
         "suivi = فيشي Suivi transferts، inv = فيشي INV، dernier = آخر إنفونتير معمّر، "
-        "entrees = سجل السلعة اللي دخلات (PDF)، hadra = الهضرة اللي فاتت، kolchi = كلشي."),
+        "entrees = سجل السلعة اللي دخلات (PDF)، tarikh = تاريخ الإنفونتيرات المحفوظ، "
+        "hadra = الهضرة اللي فاتت، kolchi = كلشي."),
     "input_schema": {"type": "object", "properties": {"what": {
-        "type": "string", "enum": ["suivi", "inv", "dernier", "entrees", "hadra", "kolchi"]}}, "required": ["what"]},
+        "type": "string", "enum": ["suivi", "inv", "dernier", "entrees", "tarikh", "hadra", "kolchi"]}}, "required": ["what"]},
 }
 
 
 def delete_data(ch, what):
     paths = {"suivi": [TRANSFERS_PATH], "inv": [INV_PATH, LAST_PATH], "dernier": [LAST_PATH],
-             "entrees": [ENTREES_PATH], "hadra": [],
+             "entrees": [ENTREES_PATH], "hadra": [], "tarikh": [],
              "kolchi": [TRANSFERS_PATH, INV_PATH, LAST_PATH, ENTREES_PATH]}[what]
     for path in paths:
         if os.path.exists(path):
             os.remove(path)
     if what in ("hadra", "kolchi"):
         _history.pop(ch.key, None)
+    if db.enabled():
+        try:
+            for kind in {"suivi": ["transferts"], "inv": ["inv", "dernier"], "dernier": ["dernier"],
+                         "entrees": ["entrees"],
+                         "kolchi": ["inv", "transferts", "entrees", "dernier"]}.get(what, []):
+                db.del_file(kind)
+            if what in ("hadra", "kolchi"):
+                db.kv_del(f"hadra:{ch.key}")
+            if what in ("tarikh", "kolchi"):
+                db.delete_inventories()
+        except Exception:  # noqa: BLE001
+            app.logger.exception("db delete")
     # الذاكرة المثبّتة (📌) فتيليغرام
     kinds = {"suivi": ["transferts"], "inv": ["inv"], "entrees": ["entrees"],
              "kolchi": ["inv", "transferts", "entrees"]}.get(what, [])
@@ -671,7 +767,7 @@ def delete_data(ch, what):
 
 
 COMMANDS = {"/reset": "kolchi", "/reset_suivi": "suivi", "/reset_inv": "inv", "/reset_entrees": "entrees",
-            "/reset_dernier": "dernier", "/reset_hadra": "hadra"}
+            "/reset_dernier": "dernier", "/reset_hadra": "hadra", "/reset_tarikh": "tarikh"}
 
 
 def stores_context(ch):
@@ -685,8 +781,9 @@ def on_chat(ch, text):
         delete_data(ch, COMMANDS[cmd])
         ch.text(f"🗑️ تمسح ({COMMANDS[cmd]}). صيفط الفيشيات الجداد ملي تبغي.")
         return
+    restore_files(ch)
     remember(ch.key, "user", text)
-    messages = list(_history[ch.key])
+    messages = list(get_history(ch.key))
     for _ in range(4):
         msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=1200, tools=[DELETE_TOOL, STORE_TOOL],
                                      system=CHAT_SYSTEM + data_context() + stores_context(ch), messages=messages)
@@ -718,10 +815,10 @@ def xlsx_kind(data, fname):
 def on_xlsx(ch, data, fname):
     kind = xlsx_kind(data, fname)
     if kind == "transferts":
-        open(TRANSFERS_PATH, "wb").write(data)
+        persist_file("transferts", fname, data)
         ch.text(f"✅ تحفظ «{fname}» كـ Suivi transferts. صيفط دابا التصويرة ديال الإنفونتير.")
     else:
-        open(INV_PATH, "wb").write(data)
+        persist_file("inv", fname, data)
         ch.text(f"✅ تحفظ «{fname}» كـ INV. صيفط دابا التصويرة ديال الإنفونتير.")
     return kind
 
@@ -806,7 +903,7 @@ def on_pdf(ch, data, fname):
                                     else " ما لقيتش سلعة فهاد الـ PDF."))
         return
     xbytes = entrees_xlsx(rows)
-    open(ENTREES_PATH, "wb").write(xbytes)
+    persist_file("entrees", "Entrees LM DARB.xlsx", xbytes)
     file_id = ch.document(xbytes, "Entrees LM DARB.xlsx")
     chat_id = getattr(ch, "chat_id", None)
     if chat_id and file_id:
@@ -839,6 +936,8 @@ def handle_message(msg):
 
     def run(ch):
         t = msg.get("type")
+        if t in ("image", "document"):
+            restore_files(ch)
         if t == "image":
             data, mime = download_media(msg["image"]["id"])
             on_image(ch, data, mime)
@@ -873,20 +972,20 @@ def handle_telegram(msg):
 
     def run(ch):
         if msg.get("photo"):
-            tg_restore_files(chat_id)
+            restore_files(ch)
             on_image(ch, tg_download(msg["photo"][-1]["file_id"]), "image/jpeg")
         elif msg.get("document"):
             doc = msg["document"]
             fname = doc.get("file_name", "")
             mime = doc.get("mime_type", "")
             if mime.startswith("image/"):  # تصويرة مصيفطة كـ fichier (بلا ضغط، أحسن للقراية)
-                tg_restore_files(chat_id)
+                restore_files(ch)
                 on_image(ch, tg_download(doc["file_id"]), mime)
             elif fname.lower().endswith((".xlsx", ".xlsm")):
                 kind = on_xlsx(ch, tg_download(doc["file_id"]), fname)
                 tg_save_state(chat_id, kind, doc["file_id"], fname)
             elif mime == "application/pdf" or fname.lower().endswith(".pdf"):
-                tg_restore_files(chat_id)
+                restore_files(ch)
                 on_pdf(ch, tg_download(doc["file_id"]), fname)
             else:
                 ch.text("صيفط فيشي xlsx، PDF ديال السلعة اللي دخلات، ولا تصويرة ديال الورقة.")
@@ -1059,6 +1158,14 @@ def health():
     wa_missing = [k for k, v in {"WHATSAPP_TOKEN": WHATSAPP_TOKEN, "PHONE_NUMBER_ID": PHONE_NUMBER_ID,
                                   "VERIFY_TOKEN": VERIFY_TOKEN}.items() if not v]
     lines.append("WhatsApp: " + ("✅" if not wa_missing else "❌ ناقصين " + ", ".join(wa_missing)))
+    if not db.enabled():
+        lines.append("Mémoire: ❌ ناقص DATABASE_URL (الذاكرة الدايمة)")
+    else:
+        try:
+            n = len(db.recent_inventories(1000))
+            lines.append(f"Mémoire: ✅ ({n} إنفونتير محفوظ، {len(db.list_files())} فيشي)")
+        except Exception as e:  # noqa: BLE001
+            lines.append(f"Mémoire: ❌ ما قدرتش نتكونيكطا: {str(e)[:120]}")
     return "<br>".join(lines)
 
 
