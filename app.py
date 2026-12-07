@@ -434,7 +434,10 @@ def data_context(limit=15000):
     inv = ("آخر INV معمّر", LAST_PATH) if os.path.exists(LAST_PATH) else ("INV (باقي ما تعمّرش)", INV_PATH)
     for label, path in (inv, ("Suivi transferts", TRANSFERS_PATH)):
         if os.path.exists(path):
-            parts.append(f"=== {label} ===\n" + sheet_as_text(path)[:limit])
+            try:
+                parts.append(f"=== {label} ===\n" + sheet_as_text(path)[:limit])
+            except Exception as e:  # noqa: BLE001
+                parts.append(f"=== {label} === (ما قدرتش نقراه: {e})")
     return "\n\n".join(parts) or "(ما كاين حتى فيشي دابا)"
 
 
@@ -444,40 +447,72 @@ CHAT_SYSTEM = (
     "والترانسفيرات للبوانات الأخرين ديال LM، غير من الداتا اللي عندك تحت. إلا ما كانتش المعلومة، "
     "قول ما عنديهاش وقول شنو يصيفط (فيشي INV، Suivi transferts، ولا تصويرة الورقة). "
     "ما تخترعش الأرقام. القواعد: الرقم اللي ما بانش = 0، الترانسفيرات كتزاد لـ STOCK PHYSIQUE، "
-    "PLATEAU PIZZA × 12 = PATON PIZZA.\n\nالداتا:\n"
+    "PLATEAU PIZZA × 12 = PATON PIZZA. إلا طلب منك تمسح شي داتا قديمة (Suivi، INV، آخر إنفونتير، "
+    "الهضرة، ولا كلشي)، استعمل delete_data وقولو شنو تمسح. إلا ما كانش واضح شنو بغا يمسح، سولو قبل.\n\nالداتا:\n"
 )
 
 
+DELETE_TOOL = {
+    "name": "delete_data",
+    "description": (
+        "يمسح الداتا القديمة ديال البوت. استعملو غير ملي المستعمل كيطلب بوضوح يمسح شي حاجة. "
+        "suivi = فيشي Suivi transferts، inv = فيشي INV، dernier = آخر إنفونتير معمّر، "
+        "hadra = الهضرة اللي فاتت، kolchi = كلشي."),
+    "input_schema": {"type": "object", "properties": {"what": {
+        "type": "string", "enum": ["suivi", "inv", "dernier", "hadra", "kolchi"]}}, "required": ["what"]},
+}
+
+
+def delete_data(ch, what):
+    paths = {"suivi": [TRANSFERS_PATH], "inv": [INV_PATH, LAST_PATH], "dernier": [LAST_PATH],
+             "hadra": [], "kolchi": [TRANSFERS_PATH, INV_PATH, LAST_PATH]}[what]
+    for path in paths:
+        if os.path.exists(path):
+            os.remove(path)
+    if what in ("hadra", "kolchi"):
+        _history.pop(ch.key, None)
+    # الذاكرة المثبّتة (📌) فتيليغرام
+    kinds = {"suivi": ["transferts"], "inv": ["inv"], "kolchi": ["inv", "transferts"]}.get(what, [])
+    chat_id = getattr(ch, "chat_id", None)
+    if chat_id and kinds:
+        with _state_lock:
+            state = {k: v for k, v in tg_get_state(chat_id).items() if k not in kinds}
+            requests.post(f"{TG_API}/unpinAllChatMessages", json={"chat_id": chat_id}, timeout=30)
+            if state:
+                first = next(iter(state))
+                _tg_save_state(chat_id, first, state[first]["id"], state[first]["name"])
+                for k, v in state.items():
+                    if k != first:
+                        _tg_save_state(chat_id, k, v["id"], v["name"])
+    log_event(f"deleted {what}")
+    return f"تمسح: {what}"
+
+
+COMMANDS = {"/reset": "kolchi", "/reset_suivi": "suivi", "/reset_inv": "inv",
+            "/reset_dernier": "dernier", "/reset_hadra": "hadra"}
+
+
 def on_chat(ch, text):
+    cmd = text.strip().split()[0].split("@")[0].lower() if text.strip() else ""
+    if cmd in COMMANDS:
+        delete_data(ch, COMMANDS[cmd])
+        ch.text(f"🗑️ تمسح ({COMMANDS[cmd]}). صيفط الفيشيات الجداد ملي تبغي.")
+        return
     remember(ch.key, "user", text)
-    msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=1200,
-                                 system=CHAT_SYSTEM + data_context(),
-                                 messages=_history[ch.key])
-    reply = "".join(b.text for b in msg.content if b.type == "text").strip() or "…"
-    remember(ch.key, "assistant", reply)
+    messages = list(_history[ch.key])
+    for _ in range(4):
+        msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=1200, tools=[DELETE_TOOL],
+                                     system=CHAT_SYSTEM + data_context(), messages=messages)
+        if msg.stop_reason != "tool_use":
+            break
+        messages.append({"role": "assistant", "content": [b.model_dump() for b in msg.content]})
+        results = [{"type": "tool_result", "tool_use_id": b.id, "content": delete_data(ch, b.input.get("what", ""))}
+                   for b in msg.content if b.type == "tool_use"]
+        messages.append({"role": "user", "content": results})
+    reply = "".join(b.text for b in msg.content if b.type == "text").strip() or "✅"
+    if ch.key in _history:
+        remember(ch.key, "assistant", reply)
     ch.text(reply)
-
-
-def xlsx_kind(data, fname):
-    """INV = فيه عمود STOCK PHYSIQUE. غير هاكا = Suivi transferts (كيفما كانت السمية)."""
-    try:
-        wb = load_workbook(io.BytesIO(data), read_only=True)
-        if any(find_layout(ws) for ws in wb.worksheets):
-            return "inv"
-    except Exception:  # noqa: BLE001
-        pass
-    return "transferts"
-
-
-def on_xlsx(ch, data, fname):
-    kind = xlsx_kind(data, fname)
-    if kind == "transferts":
-        open(TRANSFERS_PATH, "wb").write(data)
-        ch.text(f"✅ تحفظ «{fname}» كـ Suivi transferts. صيفط دابا التصويرة ديال الإنفونتير.")
-    else:
-        open(INV_PATH, "wb").write(data)
-        ch.text(f"✅ تحفظ «{fname}» كـ INV. صيفط دابا التصويرة ديال الإنفونتير.")
-    return kind
 
 
 def safely(ch, fn, *args):
@@ -542,7 +577,8 @@ def handle_telegram(msg):
             else:
                 ch.text("صيفط فيشي xlsx ولا تصويرة ديال الورقة.")
         elif msg.get("text", "").startswith("/start"):
-            ch.text(HELP + "\n\nوتقدر تهضر معايا عادي: سولني على الستوك، الديكالاج، ولا الترانسفيرات 💬")
+            ch.text(HELP + "\n\nوتقدر تهضر معايا عادي: سولني على الستوك، الديكالاج، ولا الترانسفيرات 💬"
+                    "\n🗑️ باش تمسح: قولها ليا، ولا /reset_suivi، /reset_inv، /reset_hadra، /reset (كلشي)")
         elif msg.get("text"):
             on_chat(ch, msg["text"])
     safely(ch, run)
