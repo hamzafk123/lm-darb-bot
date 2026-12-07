@@ -135,6 +135,49 @@ def tg_download(file_id):
     return f.content
 
 
+# ---- الذاكرة: Render الفابور كيمسح الفيشيات ملي كيعاود يبدا، ولكن تيليغرام كيحتافظ بيهم.
+# كنحفظو الـ file_id ديال INV و Suivi transferts فميساج مثبّت (📌) فالشات، ومنو كنرجعوهم.
+STATE_TAG = "#state "
+
+
+def tg_get_state(chat_id):
+    r = requests.get(f"{TG_API}/getChat", params={"chat_id": chat_id}, timeout=30).json()
+    text = (r.get("result", {}).get("pinned_message") or {}).get("text", "")
+    for line in text.splitlines():
+        if line.startswith(STATE_TAG):
+            try:
+                return json.loads(line[len(STATE_TAG):])
+            except ValueError:
+                pass
+    return {}
+
+
+def tg_save_state(chat_id, kind, file_id, fname):
+    state = tg_get_state(chat_id)
+    state[kind] = {"id": file_id, "name": fname}
+    labels = {"inv": "INV", "transferts": "Suivi transferts"}
+    lines = ["📌 الفيشيات اللي عاقل عليهم البوت:"]
+    lines += [f"- {labels[k]}: {v['name']}" for k, v in state.items() if k in labels]
+    lines += ["(صيفط فيشي جديد ملي يتبدل)", STATE_TAG + json.dumps(state)]
+    m = requests.post(f"{TG_API}/sendMessage", json={"chat_id": chat_id, "text": "\n".join(lines)},
+                      timeout=30).json()
+    requests.post(f"{TG_API}/unpinAllChatMessages", json={"chat_id": chat_id}, timeout=30)
+    requests.post(f"{TG_API}/pinChatMessage", json={
+        "chat_id": chat_id, "message_id": m["result"]["message_id"], "disable_notification": True}, timeout=30)
+
+
+def tg_restore_files(chat_id):
+    """إلا تمسحو الفيشيات من السيرفر، كنرجعوهم من الميساج المثبّت."""
+    need = {"inv": INV_PATH, "transferts": TRANSFERS_PATH}
+    if all(os.path.exists(p) for p in need.values()):
+        return
+    state = tg_get_state(chat_id)
+    for kind, path in need.items():
+        if not os.path.exists(path) and kind in state:
+            open(path, "wb").write(tg_download(state[kind]["id"]))
+            log_event(f"restored {kind}")
+
+
 def tg_set_webhook():
     if not (TELEGRAM_TOKEN and PUBLIC_URL):
         return "ناقص TELEGRAM_TOKEN ولا PUBLIC_URL"
@@ -405,15 +448,19 @@ def handle_telegram(msg):
 
     def run(ch):
         if msg.get("photo"):
+            tg_restore_files(chat_id)
             on_image(ch, tg_download(msg["photo"][-1]["file_id"]), "image/jpeg")
         elif msg.get("document"):
             doc = msg["document"]
             fname = doc.get("file_name", "")
             mime = doc.get("mime_type", "")
             if mime.startswith("image/"):  # تصويرة مصيفطة كـ fichier (بلا ضغط، أحسن للقراية)
+                tg_restore_files(chat_id)
                 on_image(ch, tg_download(doc["file_id"]), mime)
             elif fname.lower().endswith((".xlsx", ".xlsm")):
                 on_xlsx(ch, tg_download(doc["file_id"]), fname)
+                tg_save_state(chat_id, "transferts" if "transf" in fname.lower() else "inv",
+                              doc["file_id"], fname)
             else:
                 ch.text("صيفط فيشي xlsx ولا تصويرة ديال الورقة.")
         else:
