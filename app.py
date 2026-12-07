@@ -31,7 +31,8 @@ WHATSAPP_TOKEN = os.environ.get("WHATSAPP_TOKEN", "")
 PHONE_NUMBER_ID = os.environ.get("PHONE_NUMBER_ID", "")
 VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
-CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
+CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")  # قراية الصور والـ PDF (دقة)
+CHAT_MODEL = os.environ.get("CHAT_MODEL", "claude-haiku-5-5")       # الهضرة (سرعة)
 GRAPH_VERSION = os.environ.get("GRAPH_VERSION", "v21.0")
 # النمر اللي عندهم الحق يستعملو البوت، مفرّقين بفاصلة، بلا + (مثلاً 2126XXXXXXXX)
 ALLOWED_NUMBERS = {n.strip().lstrip("+") for n in os.environ.get("ALLOWED_NUMBERS", "").split(",") if n.strip()}
@@ -116,6 +117,9 @@ class WhatsAppChat:
         self.to = to
         self.key = f"wa{to}"
 
+    def typing(self):
+        pass
+
     def text(self, body):
         send_text(self.to, body)
 
@@ -158,6 +162,17 @@ def _tg_button(self, body, label, url):
 
 
 TelegramChat.button = _tg_button
+
+
+def _tg_typing(self):
+    """كيبين "كيكتب..." فتيليغرام دغيا باش تعرف البوت خدام."""
+    try:
+        requests.post(f"{TG_API}/sendChatAction", json={"chat_id": self.chat_id, "action": "typing"}, timeout=5)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+TelegramChat.typing = _tg_typing
 
 
 def tg_download(file_id):
@@ -285,6 +300,27 @@ def match_store(name, stores):
 KIND_PATHS = {"inv": INV_PATH, "transferts": TRANSFERS_PATH, "entrees": ENTREES_PATH, "dernier": LAST_PATH}
 
 
+_db_queue = None
+
+
+def db_later(fn, *args):
+    """الكتابة فالداتا بيز كتدار فالخلف، باش الجواب ما يتسناش."""
+    global _db_queue
+    if _db_queue is None:
+        import queue
+        _db_queue = queue.Queue()
+
+        def worker():
+            while True:
+                f, a = _db_queue.get()
+                try:
+                    f(*a)
+                except Exception:  # noqa: BLE001
+                    app.logger.exception("db write")
+        threading.Thread(target=worker, daemon=True).start()
+    _db_queue.put((fn, args))
+
+
 def persist_file(kind, name, data):
     """كيحفظ الفيشي فالسيرفر، وفالداتا بيز إلا كانت."""
     open(KIND_PATHS[kind], "wb").write(data)
@@ -295,13 +331,17 @@ def persist_file(kind, name, data):
             app.logger.exception("db put_file")
 
 
+_restore_tried = set()
+
+
 def restore_files(ch):
     """إلا تمسحو الفيشيات من السيرفر، كنرجعوهم من الداتا بيز (ولا من الميساج المثبّت 📌)."""
     if all(os.path.exists(p) for p in KIND_PATHS.values()):
         return
     if db.enabled():
         for kind, path in KIND_PATHS.items():
-            if not os.path.exists(path):
+            if not os.path.exists(path) and kind not in _restore_tried:
+                _restore_tried.add(kind)  # كنسولو الداتا بيز مرة وحدة برك
                 try:
                     _, data = db.get_file(kind)
                     if data:
@@ -382,7 +422,19 @@ def inv_products(ws, lay):
     return items
 
 
+_sheet_cache = {}
+
+
 def sheet_as_text(path, max_rows=300):
+    """كنقراو الفيشي مرة وحدة حتى يتبدل (كاش بالـ mtime)."""
+    key = (path, os.path.getmtime(path), max_rows)
+    if key not in _sheet_cache:
+        _sheet_cache.clear() if len(_sheet_cache) > 20 else None
+        _sheet_cache[key] = _sheet_as_text(path, max_rows)
+    return _sheet_cache[key]
+
+
+def _sheet_as_text(path, max_rows=300):
     wb = load_workbook(path, data_only=True)
     out = []
     for ws in wb.worksheets:
@@ -621,6 +673,7 @@ def on_image(ch, data, mime):
         if db.enabled() and record:
             try:
                 db.save_inventory(f"{(LAST_DATE or datetime.now()):%Y-%m-%d}", record, summary)
+                invalidate_inventories()
                 summary += "\n\n💾 تحفظ فالتاريخ."
             except Exception:  # noqa: BLE001
                 app.logger.exception("db save_inventory")
@@ -672,10 +725,7 @@ def remember(key, role, text):
     while h and h[0]["role"] != "user":
         h.pop(0)
     if db.enabled():
-        try:
-            db.kv_set(f"hadra:{key}", h)
-        except Exception:  # noqa: BLE001
-            app.logger.exception("db save history")
+        db_later(db.kv_set, f"hadra:{key}", [dict(m) for m in h])
 
 
 def data_context(limit=15000):
@@ -697,7 +747,7 @@ def history_context(n=8):
     if not db.enabled():
         return ""
     try:
-        invs = db.recent_inventories(n)
+        invs = recent_invs(n)
     except Exception:  # noqa: BLE001
         app.logger.exception("db history_context")
         return ""
@@ -716,22 +766,20 @@ _mem = {}  # إلا ما كانتش داتا بيز
 
 
 def kv(k, default=None):
-    if db.enabled():
+    """كنقراو من الداتا بيز غير أول مرة، ومن بعد من الذاكرة (كنكتبو فبجوج)."""
+    if k not in _mem and db.enabled():
         try:
-            v = db.kv_get(k, None)
-            return default if v is None else v
+            _mem[k] = db.kv_get(k, None)
         except Exception:  # noqa: BLE001
             app.logger.exception("db kv_get")
-    return _mem.get(k, default)
+    v = _mem.get(k)
+    return default if v is None else v
 
 
 def kv_put(k, v):
     _mem[k] = v
     if db.enabled():
-        try:
-            db.kv_set(k, v)
-        except Exception:  # noqa: BLE001
-            app.logger.exception("db kv_set")
+        db_later(db.kv_set, k, v)
 
 
 def rules_block():
@@ -824,11 +872,24 @@ def _entries_between(start, end):
     return tot
 
 
+_inv_cache = {}
+
+
+def invalidate_inventories():
+    _inv_cache.clear()
+
+
+def recent_invs(n):
+    if n not in _inv_cache:
+        _inv_cache[n] = db.recent_inventories(n)
+    return _inv_cache[n]
+
+
 def _inventories():
     if not db.enabled():
         return []
     try:
-        invs = db.recent_inventories(120)
+        invs = recent_invs(120)
     except Exception:  # noqa: BLE001
         app.logger.exception("db inventories")
         return []
@@ -1024,6 +1085,7 @@ def delete_data(ch, what):
                 db.kv_del(f"hadra:{ch.key}")
             if what in ("tarikh", "kolchi"):
                 db.delete_inventories()
+                invalidate_inventories()
         except Exception:  # noqa: BLE001
             app.logger.exception("db delete")
     # الذاكرة المثبّتة (📌) فتيليغرام
@@ -1041,7 +1103,7 @@ COMMANDS = {"/reset": "kolchi", "/reset_suivi": "suivi", "/reset_inv": "inv", "/
             "/reset_dernier": "dernier", "/reset_hadra": "hadra", "/reset_tarikh": "tarikh"}
 
 
-def run_tool(ch, name, inp):
+def run_tool(ch, name, inp):  # noqa: C901
     try:
         if name == "manage_rule":
             return rule_tool(inp)
@@ -1082,7 +1144,11 @@ def _chat_lock(key):
         return _chat_locks.setdefault(key, threading.Lock())
 
 
+CHAT_TOOLS = None  # كيتعمرو تحت
+
+
 def _on_chat(ch, text):
+    ch.typing()
     restore_files(ch)
     remember(ch.key, "user", text)
     messages = [dict(m) for m in get_history(ch.key)]
@@ -1092,9 +1158,11 @@ def _on_chat(ch, text):
     if not messages or messages[-1]["role"] != "user":
         messages.append({"role": "user", "content": text})
     for _ in range(4):
-        msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=1200, tools=[DELETE_TOOL, RULE_TOOL, TRANSFER_TOOL, MIN_TOOL, CONSUMPTION_TOOL],
-                                     system=CHAT_SYSTEM + rules_block() + data_context() + smart_context(),
-                                     messages=messages)
+        msg = claude.messages.create(
+            model=CHAT_MODEL, max_tokens=1200, tools=CHAT_TOOLS, messages=messages,
+            # الكاش ديال Claude: الداتا الطويلة كتتقرا مرة وحدة، والميساجات الجاية كتكون أسرع
+            system=[{"type": "text", "text": CHAT_SYSTEM + rules_block() + data_context() + smart_context(),
+                     "cache_control": {"type": "ephemeral"}}])
         if msg.stop_reason != "tool_use":
             break
         messages.append({"role": "assistant", "content": [b.model_dump() for b in msg.content]})
@@ -1524,3 +1592,6 @@ if TELEGRAM_TOKEN and PUBLIC_URL:
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))
+
+
+CHAT_TOOLS = [DELETE_TOOL, RULE_TOOL, TRANSFER_TOOL, MIN_TOOL, CONSUMPTION_TOOL]
