@@ -107,8 +107,10 @@ class TelegramChat:
 
     def text(self, body):
         for i in range(0, len(body), 4000):  # تيليغرام كيقبل حتى 4096 حرف
-            requests.post(f"{TG_API}/sendMessage", json={
+            r = requests.post(f"{TG_API}/sendMessage", json={
                 "chat_id": self.chat_id, "text": body[i:i + 4000]}, timeout=30)
+            if not r.ok:
+                app.logger.error("telegram sendMessage %s: %s", r.status_code, r.text)
 
     def document(self, data, filename):
         requests.post(f"{TG_API}/sendDocument", data={"chat_id": self.chat_id}, files={
@@ -131,8 +133,17 @@ def tg_set_webhook():
         return "ناقص TELEGRAM_TOKEN ولا PUBLIC_URL"
     r = requests.post(f"{TG_API}/setWebhook", json={
         "url": f"{PUBLIC_URL}/telegram", "secret_token": TELEGRAM_SECRET,
-        "allowed_updates": ["message"], "drop_pending_updates": True}, timeout=30)
+        "allowed_updates": ["message"]}, timeout=30)
     return r.text
+
+
+def tg_webhook_info():
+    """حالة الويبهوك (بلا التوكن): واش مربوط، شحال من ميساج كيتسنى، وآخر غلطة."""
+    if not TELEGRAM_TOKEN:
+        return {"error": "ناقص TELEGRAM_TOKEN"}
+    info = requests.get(f"{TG_API}/getWebhookInfo", timeout=30).json().get("result", {})
+    return {k: info.get(k) for k in ("url", "pending_update_count", "last_error_date",
+                                     "last_error_message", "ip_address")}
 
 
 # ---------- قراية الإكسيل ----------
@@ -427,6 +438,7 @@ def incoming():
 @app.post("/telegram")
 def telegram_incoming():
     if not TELEGRAM_TOKEN or request.headers.get("X-Telegram-Bot-Api-Secret-Token") != TELEGRAM_SECRET:
+        app.logger.warning("telegram webhook: secret mismatch")
         return "forbidden", 403
     upd = request.get_json(silent=True) or {}
     msg = upd.get("message")
@@ -445,6 +457,14 @@ def telegram_setup():
     return tg_set_webhook()
 
 
+@app.get("/telegram/status")
+def telegram_status():
+    info = tg_webhook_info()
+    info["expected_url"] = f"{PUBLIC_URL}/telegram"
+    info["allowed_ids"] = len(ALLOWED_TELEGRAM_IDS)
+    return info
+
+
 @app.get("/")
 def health():
     lines = ["LM DARB bot خدام ✅"]
@@ -459,8 +479,16 @@ def health():
 
 
 # كنربطو الويبهوك ديال تيليغرام أوتوماتيكيا ملي السيرفر كيبدا
+def _auto_webhook():
+    try:
+        if tg_webhook_info().get("url") != f"{PUBLIC_URL}/telegram":
+            app.logger.info(tg_set_webhook())
+    except Exception:  # noqa: BLE001
+        app.logger.exception("telegram auto webhook")
+
+
 if TELEGRAM_TOKEN and PUBLIC_URL:
-    threading.Thread(target=lambda: app.logger.info(tg_set_webhook()), daemon=True).start()
+    threading.Thread(target=_auto_webhook, daemon=True).start()
 
 
 if __name__ == "__main__":
