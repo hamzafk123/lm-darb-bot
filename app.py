@@ -967,6 +967,10 @@ def telegram_status():
 
 PRIVACY_HTML = """<!doctype html><html lang="fr"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>LM DARB Bot - Politique de confidentialité</title>
+<meta property="og:title" content="LM DARB Bot - Politique de confidentialité">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://lm-darb-bot.onrender.com/privacy">
+<meta property="og:description" content="Politique de confidentialité de LM DARB Bot (outil interne de gestion du stock).">
 <body style="font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px;line-height:1.6">
 <h1>Politique de confidentialité - LM DARB Bot</h1>
 <p>Dernière mise à jour : 7 décembre 2026</p>
@@ -986,8 +990,15 @@ ni utilisées à des fins publicitaires. Le contenu des messages est traité par
 
 
 @app.get("/privacy")
+@app.get("/privacy/")
+@app.get("/privacy.html")
 def privacy():
     return PRIVACY_HTML
+
+
+@app.get("/robots.txt")
+def robots():
+    return "User-agent: *\nAllow: /\n", 200, {"Content-Type": "text/plain"}
 
 
 @app.get("/")
