@@ -51,6 +51,12 @@ DEFAULT_INV = os.path.join(os.path.dirname(__file__), "templates", "INV.xlsx")
 app = Flask(__name__)
 claude = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY or "missing")
 _seen_ids = set()
+_events = []  # آخر الأحداث ديال تيليغرام (باش نعرفو فين كيحبس)
+
+
+def log_event(txt):
+    _events.append(f"{datetime.now():%H:%M:%S} {txt}")
+    del _events[:-30]
 _lock = threading.Lock()
 
 
@@ -109,6 +115,7 @@ class TelegramChat:
         for i in range(0, len(body), 4000):  # تيليغرام كيقبل حتى 4096 حرف
             r = requests.post(f"{TG_API}/sendMessage", json={
                 "chat_id": self.chat_id, "text": body[i:i + 4000]}, timeout=30)
+            log_event(f"send {r.status_code} {'' if r.ok else r.text[:150]}")
             if not r.ok:
                 app.logger.error("telegram sendMessage %s: %s", r.status_code, r.text)
 
@@ -358,6 +365,7 @@ def safely(ch, fn, *args):
     try:
         fn(ch, *args)
     except Exception as e:  # noqa: BLE001
+        log_event(f"error {type(e).__name__}: {str(e)[:150]}")
         app.logger.exception("error")
         ch.text(f"❌ وقع مشكل: {e}")
 
@@ -439,9 +447,11 @@ def incoming():
 def telegram_incoming():
     if not TELEGRAM_TOKEN or request.headers.get("X-Telegram-Bot-Api-Secret-Token") != TELEGRAM_SECRET:
         app.logger.warning("telegram webhook: secret mismatch")
+        log_event("incoming REJECTED (secret)")
         return "forbidden", 403
     upd = request.get_json(silent=True) or {}
     msg = upd.get("message")
+    log_event(f"incoming update {upd.get('update_id')} keys={list((msg or {}).keys())[:8]}")
     if msg:
         with _lock:
             key = f"tg{upd.get('update_id')}"
@@ -462,6 +472,11 @@ def telegram_status():
     info = tg_webhook_info()
     info["expected_url"] = f"{PUBLIC_URL}/telegram"
     info["allowed_ids"] = len(ALLOWED_TELEGRAM_IDS)
+    try:
+        info["bot_username"] = requests.get(f"{TG_API}/getMe", timeout=30).json().get("result", {}).get("username")
+    except Exception as e:  # noqa: BLE001
+        info["bot_username"] = f"error {e}"
+    info["events"] = _events
     return info
 
 
