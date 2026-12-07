@@ -243,6 +243,8 @@ def inv_products(ws, lay):
     for r in range(lay["header_row"] + 1, ws.max_row + 1):
         name = ws.cell(r, lay["name"]).value
         if name and str(name).strip():
+            if any(k in norm(name) for k in ("visa", "signature", "total", "chef cuisinier", "chef de cuisin")):
+                continue  # سطور ديال التحت، ماشي سلعة
             items.append((r, str(name).strip()))
     return items
 
@@ -274,8 +276,9 @@ def read_count_photo(img_bytes, mime, product_names):
         "هاهي لائحة السلعة كيفما مكتوبة فالفيشي INV (استعمل نفس السميات بالضبط):\n"
         + "\n".join(f"- {n}" for n in product_names) +
         "\n\nقرا كل سطر فالتصويرة وطابقو مع السمية ديالو فاللائحة (السمية يمكن تكون مكتوبة بطريقة أخرى، مختصرة، ولا بالجمع).\n"
-        "إلا كان شي رقم ما مقروءش مزيان، حط 0 وزيدو فـ unclear.\n"
-        "إلا كانت شي سلعة فالتصويرة وما كايناش فاللائحة، حطها فـ unmatched.\n"
+        "إلا كان شي رقم ما مقروءش مزيان، حط 0 وزيدو فـ unclear. خط (—) ولا خانة خاوية فالورقة = 0.\n"
+        "ما تحطش فـ counts السلعة اللي ما كايناش أصلا فالتصويرة.\n"
+        "إلا كانت شي سلعة فالتصويرة مكتوب حداها رقم وما كايناش فاللائحة، حطها فـ unmatched (الخاوية لا).\n"
         "جاوب غير بـ JSON بهاد الشكل، بلا حتى كلام آخر:\n"
         '{"counts": {"<السمية من اللائحة>": <رقم>}, "unclear": ["<السمية>"], "unmatched": ["<كيفما مكتوبة فالتصويرة>"]}'
     )
