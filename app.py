@@ -985,15 +985,37 @@ ni utilisées à des fins publicitaires. Le contenu des messages est traité par
 <h2>Conservation</h2>
 <p>Les fichiers sont conservés temporairement sur le serveur et peuvent être supprimés à tout moment par l'utilisateur (commande /reset).</p>
 <h2>Contact</h2>
-<p>Pour toute question ou demande de suppression : hamzafakraoui1a@gmail.com</p>
+<p>Pour toute question ou demande de suppression : __CONTACT__</p>
 </body></html>"""
+
+
+WABA_ID = os.environ.get("WABA_ID", "1760868365372997")
+
+
+@app.get("/wa/setup")
+def wa_setup():
+    """كيربط الحساب ديال WhatsApp (WABA) مع الـ App باش Meta يصيفط الميساجات للـ webhook."""
+    waba = request.args.get("waba", WABA_ID)
+    out = {}
+    try:
+        r = requests.post(f"{GRAPH}/{waba}/subscribed_apps", headers=wa_headers(), timeout=30)
+        out["subscribe"] = r.json()
+        out["subscribed_apps"] = requests.get(f"{GRAPH}/{waba}/subscribed_apps", headers=wa_headers(),
+                                              timeout=30).json()
+        out["phone"] = requests.get(f"{GRAPH}/{PHONE_NUMBER_ID}", headers=wa_headers(), timeout=30,
+                                    params={"fields": "display_phone_number,verified_name,quality_rating"}).json()
+    except Exception as e:  # noqa: BLE001
+        out["error"] = str(e)
+    log_event(f"wa setup {json.dumps(out)[:300]}")
+    return out
 
 
 @app.get("/privacy")
 @app.get("/privacy/")
 @app.get("/privacy.html")
 def privacy():
-    return PRIVACY_HTML
+    contact = os.environ.get("CONTACT_EMAIL") or "contactez le restaurant LM DARB"
+    return PRIVACY_HTML.replace("__CONTACT__", contact)
 
 
 @app.get("/robots.txt")
