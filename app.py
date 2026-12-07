@@ -649,12 +649,12 @@ def on_chat(ch, text):
 def xlsx_kind(data, fname):
     """INV = فيه عمود STOCK PHYSIQUE. غير هاكا = Suivi transferts (كيفما كانت السمية)."""
     try:
-        wb = load_workbook(io.BytesIO(data), read_only=True)
-        if any(find_layout(ws) for ws in wb.worksheets):
-            return "inv"
+        wb = load_workbook(io.BytesIO(data))  # ماشي read_only: find_layout خاصو c.column
+        return "inv" if any(find_layout(ws) for ws in wb.worksheets) else "transferts"
     except Exception:  # noqa: BLE001
-        pass
-    return "transferts"
+        app.logger.exception("xlsx_kind")
+        low = fname.lower()
+        return "transferts" if ("suivi" in low or "transf" in low) else "inv"
 
 
 def on_xlsx(ch, data, fname):
