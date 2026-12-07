@@ -10,6 +10,7 @@ import base64
 import hashlib
 import io
 import json
+import netrc  # noqa: F401  مهم: requests كيستوردها وسط الثريدات وكتسد (import lock) على Python 3.14
 import os
 import re
 import sys
@@ -559,7 +560,8 @@ def _auto_webhook():
 
 
 if TELEGRAM_TOKEN and PUBLIC_URL:
-    threading.Thread(target=_auto_webhook, daemon=True).start()
+    # كنبداو من بعد 5 ثواني باش ما نخدموش ثريد وسط الـ import ديال الموديل
+    threading.Timer(5, _auto_webhook).start()
 
 
 if __name__ == "__main__":
