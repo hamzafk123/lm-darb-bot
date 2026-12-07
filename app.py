@@ -873,6 +873,23 @@ def _auto_webhook():
         app.logger.exception("telegram auto webhook")
 
 
+# Render الفابور كيعس السيرفر من بعد 15 دقيقة بلا زيارات، وكياخد ~50 ثانية باش يفيق.
+# كنزورو راسنا كل 10 دقايق باش يبقى فايق (750 ساعة فابور فالشهر كيكفيو لسيرفيس واحد).
+KEEP_AWAKE = os.environ.get("KEEP_AWAKE", "1") != "0"
+
+
+def _keep_awake():
+    while True:
+        threading.Event().wait(600)
+        try:
+            requests.get(f"{PUBLIC_URL}/", timeout=30)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+if KEEP_AWAKE and PUBLIC_URL:
+    threading.Timer(10, lambda: threading.Thread(target=_keep_awake, daemon=True).start()).start()
+
 if TELEGRAM_TOKEN and PUBLIC_URL:
     # كنبداو من بعد 5 ثواني باش ما نخدموش ثريد وسط الـ import ديال الموديل
     threading.Timer(5, _auto_webhook).start()
