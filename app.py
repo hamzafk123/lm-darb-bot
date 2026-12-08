@@ -203,6 +203,8 @@ def tg_get_state(chat_id):
 
 
 def tg_save_state(chat_id, kind, file_id, fname):
+    if db.enabled():  # الداتا بيز كتعقل، ما محتاجينش الميساج المثبّت
+        return
     with _state_lock:
         state = tg_get_state(chat_id)
         state[kind] = {"id": file_id, "name": fname}
@@ -1279,7 +1281,7 @@ def delete_data(ch, what):
     kinds = {"suivi": ["transferts"], "inv": ["inv"], "entrees": ["entrees"],
              "kolchi": ["inv", "transferts", "entrees"]}.get(what, [])
     chat_id = getattr(ch, "chat_id", None)
-    if chat_id and kinds:
+    if chat_id and kinds and not db.enabled():
         with _state_lock:
             tg_write_state(chat_id, {k: v for k, v in tg_get_state(chat_id).items() if k not in kinds})
     log_event(f"deleted {what}")
@@ -1350,12 +1352,12 @@ def _on_chat(ch, text):
         messages.pop(0)
     if not messages or messages[-1]["role"] != "user":
         messages.append({"role": "user", "content": text})
+    # الـ system كيتحسب مرة وحدة فكل جواب: إلا تبدل فالوسط (مثلا من بعد edit_excel)، Claude كيرفض
+    system = [{"type": "text", "text": CHAT_SYSTEM + rules_block() + data_context() + smart_context(),
+               "cache_control": {"type": "ephemeral"}}]  # الكاش ديال Claude: أسرع
     for _ in range(8):
         msg = claude.messages.create(
-            model=CHAT_MODEL, max_tokens=3000, tools=CHAT_TOOLS, messages=messages,
-            # الكاش ديال Claude: الداتا الطويلة كتتقرا مرة وحدة، والميساجات الجاية كتكون أسرع
-            system=[{"type": "text", "text": CHAT_SYSTEM + rules_block() + data_context() + smart_context(),
-                     "cache_control": {"type": "ephemeral"}}])
+            model=CHAT_MODEL, max_tokens=3000, tools=CHAT_TOOLS, messages=messages, system=system)
         if msg.stop_reason != "tool_use":
             break
         messages.append({"role": "assistant", "content": [b.model_dump() for b in msg.content]})
@@ -1543,6 +1545,14 @@ def handle_telegram(msg):
         ch.text(f"⛔ ما عندكش الحق تستعمل هاد البوت.\nالـ ID ديالك: {user_id}\n"
                 "إلا كنتي انت المول، زيدو فـ ALLOWED_TELEGRAM_IDS فـ Render.")
         return
+
+    if db.enabled() and not kv(f"unpinned:{chat_id}"):
+        # الذاكرة ولات فالداتا بيز: كنحيدو الميساج المثبّت القديم مرة وحدة
+        try:
+            requests.post(f"{TG_API}/unpinAllChatMessages", json={"chat_id": chat_id}, timeout=10)
+        except Exception:  # noqa: BLE001
+            pass
+        kv_put(f"unpinned:{chat_id}", True)
 
     def run(ch):
         if msg.get("photo"):
