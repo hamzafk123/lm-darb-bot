@@ -4,6 +4,7 @@ services:
     buildFilter:
       ignoredPaths:
         - domain-bot/**
+        - shop-bot/**
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
@@ -38,4 +39,22 @@ services:
       - key: ANTHROPIC_API_KEY
         sync: false
       - key: OPR_API_KEY
+        sync: false
+  - type: web
+    name: shop-bot
+    runtime: python
+    plan: free
+    rootDir: shop-bot
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT
+    envVars:
+      - key: TELEGRAM_TOKEN
+        sync: false
+      - key: ADMIN_IDS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SHOP_NAME
+        sync: false
+      - key: SUPPORT_CONTACT
         sync: false
