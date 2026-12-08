@@ -2065,14 +2065,49 @@ def handle_message(msg, chat_cls=None, dl=None):
                 on_image(ch, data, mime)
             else:
                 ch.text("صيفط فيشي xlsx، PDF ديال السلعة اللي دخلات، ولا تصويرة ديال الورقة.")
+        elif t == "audio":
+            data, mime = dl(msg["audio"]["id"])
+            on_voice(ch, data, "voice.ogg")
         elif t == "text":
             on_chat(ch, msg.get("text", {}).get("body", ""))
     safely(ch, run)
 
 
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+
+
+def transcribe(data, filename="voice.ogg"):
+    """الصوت -> كتابة. GROQ_API_KEY (فابور) ولا OPENAI_API_KEY."""
+    hint = ("Darija marocaine mélangée avec du français. Stock d'un restaurant: inventaire, INV, "
+            "Suivi transferts, entrées, POLLO, écart, LM DARB.")
+    if GROQ_API_KEY:
+        url, key, model = "https://api.groq.com/openai/v1/audio/transcriptions", GROQ_API_KEY, "whisper-large-v3"
+    elif OPENAI_API_KEY:
+        url, key, model = "https://api.openai.com/v1/audio/transcriptions", OPENAI_API_KEY, "gpt-4o-transcribe"
+    else:
+        return None
+    r = requests.post(url, headers={"Authorization": f"Bearer {key}"}, data={"model": model, "prompt": hint},
+                      files={"file": (filename, data, "audio/ogg")}, timeout=120)
+    r.raise_for_status()
+    return (r.json().get("text") or "").strip()
+
+
+def on_voice(ch, data, filename="voice.ogg"):
+    ch.typing()
+    text = transcribe(data, filename)
+    if text is None:
+        ch.text("🎤 باش نفهم الصوت خاص GROQ_API_KEY (فابور من console.groq.com) ولا OPENAI_API_KEY فـ Render.")
+        return
+    if not text:
+        ch.text("🎤 ما سمعت والو، عاود 3afak.")
+        return
+    getattr(ch, "native_text", ch.text)(f"🎤 {text}")
+    on_chat(ch, text)
+
+
 def handle_telegram(msg):
     log_event(f"handle start {msg.get('message_id')}")
-    if not any(k in msg for k in ("text", "photo", "document")):
+    if not any(k in msg for k in ("text", "photo", "document", "voice", "audio")):
         return  # ميساجات ديال السيستيم (بحال 📌 تثبيت) ما كنجاوبوش عليهم
     chat_id = msg["chat"]["id"]
     user_id = str(msg.get("from", {}).get("id", ""))
@@ -2091,7 +2126,10 @@ def handle_telegram(msg):
         kv_put(f"unpinned:{chat_id}", True)
 
     def run(ch):
-        if msg.get("photo"):
+        if msg.get("voice") or msg.get("audio"):
+            a = msg.get("voice") or msg["audio"]
+            on_voice(ch, tg_download(a["file_id"]), a.get("file_name") or "voice.ogg")
+        elif msg.get("photo"):
             restore_files(ch)
             on_image(ch, tg_download(msg["photo"][-1]["file_id"]), "image/jpeg")
         elif msg.get("document"):
@@ -2200,6 +2238,8 @@ def bird_incoming():
     elif "interactive_reply" in d:
         ir = d["interactive_reply"]
         msg.update(type="text", text={"body": (ir.get("button") or ir.get("list_row") or ir.get("list") or {}).get("text", "")})
+    elif "audio" in d:
+        msg.update(type="audio", audio={"id": d["audio"].get("id")})
     elif "image" in d:
         msg.update(type="image", image={"id": d["image"].get("id")})
     elif "document" in d:
