@@ -1028,6 +1028,190 @@ CONSUMPTION_TOOL = {
         "item": {"type": "string", "description": "سلعة وحدة (اختياري)"}}},
 }
 
+
+# ---------- تحكم كامل فالإكسيل ----------
+EXCEL_FILES = {"inv": ("INV", INV_PATH), "dernier": ("آخر إنفونتير معمّر", LAST_PATH),
+               "transferts": ("Suivi transferts", TRANSFERS_PATH), "entrees": ("Entrées", ENTREES_PATH)}
+_undo = {}
+
+
+def _cell_ref(ws, op):
+    from openpyxl.utils import get_column_letter
+    if op.get("cell"):
+        return op["cell"].upper()
+    return f"{get_column_letter(int(op['col']))}{int(op['row'])}"
+
+
+def excel_read(file, sheet=None, rng=None):
+    """كيعطي محتوى الفيشي بالعناوين (A1=...) باش Claude يعرف فين يبدل."""
+    label, path = EXCEL_FILES.get(file, (None, None))
+    if not path or not os.path.exists(path):
+        return f"ما عنديش هاد الفيشي ({file})."
+    wb = load_workbook(path)
+    out = [f"الفيشي: {label} — الأوراق: " + "، ".join(f"{w.title} ({w.dimensions})" for w in wb.worksheets)]
+    sheets = [wb[sheet]] if sheet and sheet in wb.sheetnames else wb.worksheets[:3]
+    for ws in sheets:
+        out.append(f"### {ws.title}")
+        if rng:
+            cells = ws[rng]
+            if not isinstance(cells, tuple):          # خانة وحدة
+                cells = ((cells,),)
+            elif cells and not isinstance(cells[0], tuple):  # سطر ولا عمود واحد
+                cells = (cells,)
+        else:
+            cells = ws.iter_rows(max_row=min(ws.max_row, 120), max_col=min(ws.max_column, 20))
+        n = 0
+        for row in cells:
+            vals = [f"{c.coordinate}={c.value}" for c in row if c.value not in (None, "")]
+            if vals:
+                out.append(" | ".join(vals))
+                n += len(vals)
+            if n > 1500:
+                out.append("... (مقطوع، طلب range أصغر)")
+                break
+    return "\n".join(out)
+
+
+def _style(cell, st):
+    from openpyxl.styles import Font, PatternFill
+    if not st:
+        return
+    f = cell.font
+    if "bold" in st or "color" in st:
+        cell.font = Font(name=f.name, size=f.size, italic=f.italic, bold=st.get("bold", f.bold),
+                         color=(st.get("color") or (f.color.rgb if f.color and isinstance(f.color.rgb, str) else None)))
+    if st.get("fill"):
+        cell.fill = PatternFill("solid", fgColor=st["fill"].lstrip("#"))
+    if st.get("number_format"):
+        cell.number_format = st["number_format"]
+
+
+def _val(v):
+    if isinstance(v, str) and not v.startswith("="):
+        n = to_num(v.replace(",", ".")) if re.fullmatch(r"-?\d+([.,]\d+)?", v.strip()) else None
+        return n if n is not None else v
+    return v
+
+
+def excel_edit(ch, file, ops):
+    """كيطبق لائحة ديال التبديلات، كيحفظ نسخة للـ undo، وكيصيفط الفيشي الجديد."""
+    from openpyxl.utils import column_index_from_string
+    label, path = EXCEL_FILES.get(file, (None, None))
+    if not path or not os.path.exists(path):
+        return f"ما عنديش هاد الفيشي ({file})."
+    before = open(path, "rb").read()
+    wb = load_workbook(path)
+    done = []
+    for op in ops or []:
+        kind = op.get("op")
+        ws = wb[op["sheet"]] if op.get("sheet") in wb.sheetnames else wb.worksheets[0]
+        if kind == "set":
+            c = ws[_cell_ref(ws, op)]
+            c.value = _val(op.get("value"))
+            _style(c, op.get("style"))
+            done.append(f"{c.coordinate} = {op.get('value')}")
+        elif kind == "set_range":  # values: لائحة ديال السطور، كتبدا من cell
+            start = ws[_cell_ref(ws, op)]
+            for i, row in enumerate(op.get("values") or []):
+                for j, v in enumerate(row if isinstance(row, list) else [row]):
+                    ws.cell(start.row + i, start.column + j).value = _val(v)
+            done.append(f"عمّرت {len(op.get('values') or [])} سطور من {start.coordinate}")
+        elif kind == "clear":
+            for row in ws[op["range"]] if ":" in op.get("range", "") else [[ws[op.get("range") or _cell_ref(ws, op)]]]:
+                for c in (row if isinstance(row, tuple) else row):
+                    c.value = None
+            done.append(f"مسحت {op.get('range') or _cell_ref(ws, op)}")
+        elif kind == "style":
+            cells = ws[op["range"]] if ":" in op.get("range", "") else ((ws[op.get("range") or _cell_ref(ws, op)],),)
+            for row in cells:
+                for c in row:
+                    _style(c, op.get("style"))
+            done.append(f"بدلت الشكل ديال {op.get('range') or _cell_ref(ws, op)}")
+        elif kind in ("insert_rows", "delete_rows"):
+            getattr(ws, kind)(int(op["row"]), int(op.get("count") or 1))
+            done.append(f"{'زدت' if kind == 'insert_rows' else 'حيدت'} {op.get('count') or 1} سطر من {op['row']}")
+        elif kind in ("insert_cols", "delete_cols"):
+            col = op["col"]
+            col = column_index_from_string(col) if isinstance(col, str) else int(col)
+            getattr(ws, kind)(col, int(op.get("count") or 1))
+            done.append(f"{'زدت' if kind == 'insert_cols' else 'حيدت'} {op.get('count') or 1} عمود من {op['col']}")
+        elif kind == "col_width":
+            ws.column_dimensions[str(op["col"]).upper()].width = float(op.get("width") or 15)
+            done.append(f"العرض ديال {op['col']}")
+        elif kind == "find_replace":
+            n = 0
+            for row in ws.iter_rows():
+                for c in row:
+                    if isinstance(c.value, str) and op.get("find") and op["find"] in c.value:
+                        c.value = _val(c.value.replace(op["find"], op.get("replace", "")))
+                        n += 1
+            done.append(f"بدلت «{op.get('find')}» ف {n} خانات")
+        elif kind == "rename_sheet":
+            ws.title = op["new_name"]
+            done.append(f"الورقة ولات {op['new_name']}")
+        elif kind == "add_sheet":
+            wb.create_sheet(op.get("new_name") or op.get("name") or "Feuille")
+            done.append(f"زدت ورقة {op.get('new_name') or op.get('name')}")
+        elif kind == "delete_sheet" and len(wb.worksheets) > 1:
+            wb.remove(ws)
+            done.append(f"حيدت الورقة {ws.title}")
+        else:
+            done.append(f"ما فهمتش: {kind}")
+    out = io.BytesIO()
+    wb.save(out)
+    data = out.getvalue()
+    _undo[file] = before
+    persist_file(file, os.path.basename(path), data)
+    try:
+        ch.document(data, f"{label.replace(' ', '_')}_modifie.xlsx")
+    except Exception:  # noqa: BLE001
+        app.logger.exception("send edited file")
+    return "تبدل (والفيشي تصيفط):\n" + "\n".join(f"- {d}" for d in done[:40])
+
+
+def excel_undo(ch, file):
+    if file not in _undo:
+        return "ما كاين حتى تبديل نرجعو."
+    data = _undo.pop(file)
+    label, path = EXCEL_FILES[file]
+    persist_file(file, os.path.basename(path), data)
+    try:
+        ch.document(data, f"{label.replace(' ', '_')}.xlsx")
+    except Exception:  # noqa: BLE001
+        pass
+    return "رجعت الفيشي كيفما كان قبل آخر تبديل."
+
+
+_FILE_ENUM = {"type": "string", "enum": list(EXCEL_FILES),
+              "description": "inv = الموديل ديال INV، dernier = آخر إنفونتير معمّر، transferts = fiche suivi، entrees = سجل السلعة اللي دخلات"}
+
+READ_EXCEL_TOOL = {
+    "name": "read_excel",
+    "description": "كيقرا الفيشي بالعناوين ديال الخانات (A1=...). استعملو ديما قبل ما تبدل باش تعرف فين.",
+    "input_schema": {"type": "object", "properties": {
+        "file": _FILE_ENUM, "sheet": {"type": "string"},
+        "range": {"type": "string", "description": "مثلا A1:H40 (اختياري)"}}, "required": ["file"]},
+}
+
+EDIT_EXCEL_TOOL = {
+    "name": "edit_excel",
+    "description": (
+        "تحكم كامل فالفيشي: كيطبق لائحة ديال التبديلات بالترتيب، وكيصيفط الفيشي الجديد للمستعمل. "
+        "ops: set (cell + value؛ value تقدر تكون فورميل كتبدا بـ =)، set_range (cell + values لائحة ديال السطور)، "
+        "clear (range)، style (range + style {bold, color, fill, number_format})، insert_rows/delete_rows (row + count)، "
+        "insert_cols/delete_cols (col + count)، col_width (col + width)، find_replace (find + replace)، "
+        "rename_sheet (new_name)، add_sheet (new_name)، delete_sheet. sheet اختياري (الافتراضي الورقة الأولى)."),
+    "input_schema": {"type": "object", "properties": {
+        "file": _FILE_ENUM,
+        "ops": {"type": "array", "items": {"type": "object"}}}, "required": ["file", "ops"]},
+}
+
+UNDO_EXCEL_TOOL = {
+    "name": "undo_excel",
+    "description": "كيرجع الفيشي كيفما كان قبل آخر edit_excel.",
+    "input_schema": {"type": "object", "properties": {"file": _FILE_ENUM}, "required": ["file"]},
+}
+
 CHAT_SYSTEM = (
     "نتا المساعد ديال الستوك ديال مطعم LM DARB (Little Mamma). كتهضر بالدارجة المغربية، "
     "قصير وواضح، بحال صاحب فالخدمة. كتجاوب على الأسئلة على السلعة، الإنفونتير، الديكالاج، السلعة اللي دخلات (Entrées)، "
@@ -1037,6 +1221,9 @@ CHAT_SYSTEM = (
     "إلا قال ليك تعقل على شي حاجة ولا علمك قاعدة، حفظها بـ manage_rule. "
     "إلا قال ليك صيفطنا ولا رجعات شي سلعة لشي محل، سجلها بـ record_transfer. "
     "إلا عطاك الحد الأدنى ديال شي سلعة، استعمل set_minimum. "
+    "عندك تحكم كامل فالفيشيات الإكسيل: ملي يطلب منك تبدل شي حاجة (قيمة، سمية، سطر، عمود، فورميل، لون...)، "
+    "قرا الفيشي بـ read_excel باش تعرف العناوين، ومن بعد بدل بـ edit_excel. ملي يقول رجع/غلطتي، استعمل undo_excel. "
+    "إلا ما قالش شمن فيشي، بدل inv (الموديل). "
     "ما تخترعش الأرقام. القواعد: الرقم اللي ما بانش = 0، الترانسفيرات كتزاد لـ STOCK PHYSIQUE، "
     "PLATEAU PIZZA × 12 = PATON PIZZA. إلا طلب منك تمسح شي داتا قديمة (Suivi، INV، آخر إنفونتير، "
     "الهضرة، ولا كلشي)، استعمل delete_data وقولو شنو تمسح. إلا ما كانش واضح شنو بغا يمسح، سولو قبل.\n\nالداتا:\n"
@@ -1115,6 +1302,12 @@ def run_tool(ch, name, inp):  # noqa: C901
             return consumption(int(inp.get("days") or 7), inp.get("item"))
         if name == "delete_data":
             return delete_data(ch, inp.get("what", ""))
+        if name == "read_excel":
+            return excel_read(inp.get("file", "inv"), inp.get("sheet"), inp.get("range"))
+        if name == "edit_excel":
+            return excel_edit(ch, inp.get("file", "inv"), inp.get("ops"))
+        if name == "undo_excel":
+            return excel_undo(ch, inp.get("file", "inv"))
     except Exception as e:  # noqa: BLE001
         app.logger.exception("tool")
         return f"غلطة: {e}"
@@ -1157,9 +1350,9 @@ def _on_chat(ch, text):
         messages.pop(0)
     if not messages or messages[-1]["role"] != "user":
         messages.append({"role": "user", "content": text})
-    for _ in range(4):
+    for _ in range(8):
         msg = claude.messages.create(
-            model=CHAT_MODEL, max_tokens=1200, tools=CHAT_TOOLS, messages=messages,
+            model=CHAT_MODEL, max_tokens=3000, tools=CHAT_TOOLS, messages=messages,
             # الكاش ديال Claude: الداتا الطويلة كتتقرا مرة وحدة، والميساجات الجاية كتكون أسرع
             system=[{"type": "text", "text": CHAT_SYSTEM + rules_block() + data_context() + smart_context(),
                      "cache_control": {"type": "ephemeral"}}])
@@ -1594,4 +1787,5 @@ if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))
 
 
-CHAT_TOOLS = [DELETE_TOOL, RULE_TOOL, TRANSFER_TOOL, MIN_TOOL, CONSUMPTION_TOOL]
+CHAT_TOOLS = [DELETE_TOOL, RULE_TOOL, TRANSFER_TOOL, MIN_TOOL, CONSUMPTION_TOOL,
+              READ_EXCEL_TOOL, EDIT_EXCEL_TOOL, UNDO_EXCEL_TOOL]
