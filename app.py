@@ -769,7 +769,87 @@ HELP = ("سلام 👋 صيفط ليا:\n1) فيشي INV (xlsx)\n2) فيشي Sui
         "3) التصويرة ديال ورقة الإنفونتير")
 
 
-def on_image(ch, data, mime):
+def classify_photo(data, mime, caption=""):
+    """inventory (ورقة الستوك) / car_part (بياسة ديال الطوموبيل) / other."""
+    cap = caption.lower()
+    if any(w in cap for w in ("inv", "stock", "ستوك", "انفونتير", "إنفونتير", "لونفونتير")):
+        return "inventory"
+    try:
+        r = claude.messages.create(model=CHAT_MODEL, max_tokens=5, messages=[{"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": mime or "image/jpeg",
+                                         "data": base64.b64encode(data).decode()}},
+            {"type": "text", "text": ("Reply with exactly one word. 'inventory' if this is a stock/inventory "
+                                      "count sheet or table (paper or screen). 'car_part' if it shows a car/vehicle "
+                                      "part or spare part. Otherwise 'other'."
+                                      + (f" User caption: {caption}" if caption else ""))}]}])
+        word = "".join(b.text for b in r.content if b.type == "text").strip().lower()
+        for k in ("inventory", "car_part", "other"):
+            if k in word:
+                return k
+    except Exception:  # noqa: BLE001
+        app.logger.exception("classify_photo")
+    return "inventory"
+
+
+CAR_PART_SYSTEM = (
+    "نتا خبير فبياسات الطوموبيلات فالمغرب. المستعمل صيفط تصويرة ديال بياسة. جاوب بالدارجة المغربية، قصير ومنظم:\n"
+    "1. شنو هي البياسة (السمية بالفرنسية كيف كيقولوها الميكانيسيان + بالدارجة) وشنو الخدمة ديالها.\n"
+    "2. لأي طوموبيلات كتجي غالبا (إلا بان شي رقم ولا ماركة فالتصويرة، قراه).\n"
+    "3. الثمن التقريبي فالمغرب بالدرهم: جديدة أصلية (origine)، جديدة adaptable، ومستعملة (لاكاس / Derb Ghallef / Avito).\n"
+    "4. نصيحة قصيرة (شنو يشوف قبل ما يشري، ولا يصيفط رقم البياسة ولا نوع الطوموبيل باش يكون الثمن دقيق).\n"
+    "قول ديما بلي الثمن تقريبي وكيتبدل حسب الطوموبيل والحانوت. إلا ما كنتيش متأكد شنو هي البياسة، قولها وسول. "
+    "إلا عندك البحث فالإنترنت، قلب على الأثمنة ديال المغرب (avito.ma، مواقع ديال البياسات) قبل ما تجاوب.")
+
+
+def on_car_part(ch, data, mime, caption=""):
+    ch.text("🔧 كنشوف البياسة...")
+    content = [{"type": "image", "source": {"type": "base64", "media_type": mime or "image/jpeg",
+                                            "data": base64.b64encode(data).decode()}},
+               {"type": "text", "text": caption or "شنو هاد البياسة وشحال الثمن ديالها تقريبا فالمغرب؟"}]
+    messages = [{"role": "user", "content": content}]
+    lang = chat_lang(ch.key)
+    system = CAR_PART_SYSTEM + lang_instruction(lang)
+    web = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}]
+    try:
+        msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=2000, system=system, tools=web, messages=messages)
+        for _ in range(3):  # البحث الطويل كيرجع pause_turn: كنكملو
+            if msg.stop_reason != "pause_turn":
+                break
+            messages = [messages[0], {"role": "assistant", "content": [b.model_dump() for b in msg.content]}]
+            msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=2000, system=system, tools=web,
+                                         messages=messages)
+    except Exception:  # noqa: BLE001  البحث ماشي متوفر: بلا بيه
+        app.logger.exception("car part web search")
+        msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=2000, system=system, messages=messages)
+    reply = "".join(b.text for b in msg.content if b.type == "text").strip() or "ما قدرتش نعرف البياسة، صيفط تصويرة أوضح."
+    remember(ch.key, "user", f"[صيفطت تصويرة ديال بياسة ديال طوموبيل] {caption}".strip())
+    remember(ch.key, "assistant", reply)
+    getattr(ch, "native_text", ch.text)(reply)
+
+
+def on_other_photo(ch, data, mime, caption=""):
+    msg = claude.messages.create(model=CHAT_MODEL, max_tokens=1500, system=(
+        "جاوب بالدارجة المغربية، قصير. المستعمل صيفط تصويرة: وصفها ولا جاوب على السؤال ديالو عليها. "
+        "وقول ليه بلي إلا كانت ورقة الإنفونتير يكتب inv مع التصويرة." + lang_instruction(chat_lang(ch.key))),
+        messages=[{"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": mime or "image/jpeg",
+                                         "data": base64.b64encode(data).decode()}},
+            {"type": "text", "text": caption or "شنو هادي؟"}]}])
+    reply = "".join(b.text for b in msg.content if b.type == "text").strip() or "✅"
+    getattr(ch, "native_text", ch.text)(reply)
+
+
+def on_image(ch, data, mime, caption=""):
+    kind = classify_photo(data, mime, caption)
+    log_event(f"photo kind={kind}")
+    if kind == "car_part":
+        return on_car_part(ch, data, mime, caption)
+    if kind == "other":
+        return on_other_photo(ch, data, mime, caption)
+    return on_inventory_image(ch, data, mime)
+
+
+def on_inventory_image(ch, data, mime):
     ch.text("⏳ كنقرا الورقة...")
     file_bytes, summary, owed, record = process_inventory(data, mime)
     if file_bytes:
@@ -2131,14 +2211,14 @@ def handle_telegram(msg):
             on_voice(ch, tg_download(a["file_id"]), a.get("file_name") or "voice.ogg")
         elif msg.get("photo"):
             restore_files(ch)
-            on_image(ch, tg_download(msg["photo"][-1]["file_id"]), "image/jpeg")
+            on_image(ch, tg_download(msg["photo"][-1]["file_id"]), "image/jpeg", msg.get("caption", ""))
         elif msg.get("document"):
             doc = msg["document"]
             fname = doc.get("file_name", "")
             mime = doc.get("mime_type", "")
             if mime.startswith("image/"):  # تصويرة مصيفطة كـ fichier (بلا ضغط، أحسن للقراية)
                 restore_files(ch)
-                on_image(ch, tg_download(doc["file_id"]), mime)
+                on_image(ch, tg_download(doc["file_id"]), mime, msg.get("caption", ""))
             elif fname.lower().endswith((".xlsx", ".xlsm")):
                 kind = on_xlsx(ch, tg_download(doc["file_id"]), fname)
                 if kind in ("inv", "transferts"):
