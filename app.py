@@ -2427,7 +2427,7 @@ PRIVACY_HTML = """<!doctype html><html lang="fr"><meta charset="utf-8">
 <body style="font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px;line-height:1.6">
 <h1>Politique de confidentialité - LM DARB Bot</h1>
 <p>Dernière mise à jour : 7 décembre 2026</p>
-<p>LM DARB Bot est un outil interne du restaurant LM DARB, utilisé par son personnel pour la gestion du stock
+<p>LM DARB Bot (service Ad Spy, <a href="/">accueil</a>) est un outil interne du restaurant LM DARB, utilisé par son personnel pour la gestion du stock
 (inventaire, transferts entre points de vente LM et marchandises reçues) via WhatsApp et Telegram.</p>
 <h2>Données traitées</h2>
 <ul><li>Le numéro de téléphone ou l'identifiant Telegram des utilisateurs autorisés, pour répondre à leurs messages.</li>
@@ -2525,7 +2525,54 @@ def robots():
     return "User-agent: *\nAllow: /\n", 200, {"Content-Type": "text/plain"}
 
 
+SITE_HTML = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ad Spy - Assistant WhatsApp &amp; Telegram</title>
+<meta name="description" content="Ad Spy : assistant intelligent sur WhatsApp et Telegram pour la gestion du stock de restaurant.">
+<meta property="og:title" content="Ad Spy - Assistant WhatsApp & Telegram">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://lm-darb-bot.onrender.com/">
+<style>
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#1d2433;background:#f7f8fb;line-height:1.6}
+header{background:#111827;color:#fff;padding:56px 20px;text-align:center}
+header h1{margin:0 0 8px;font-size:2.2rem}header p{margin:0;opacity:.85;font-size:1.1rem}
+main{max-width:860px;margin:0 auto;padding:32px 20px}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
+.card{background:#fff;border-radius:14px;padding:20px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.card h3{margin:0 0 6px;font-size:1.05rem}h2{margin-top:36px}
+.btn{display:inline-block;background:#25D366;color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:600}
+footer{text-align:center;padding:28px 20px;color:#6b7280;font-size:.9rem}a{color:#2563eb}
+</style></head><body>
+<header><h1>Ad Spy</h1><p>Assistant intelligent sur WhatsApp et Telegram</p></header>
+<main>
+<p>Ad Spy développe un assistant conversationnel basé sur l'intelligence artificielle, accessible sur
+WhatsApp et Telegram. Il aide le personnel du restaurant LM DARB (Little Mamma, Dar Bouazza, Maroc)
+à gérer le stock au quotidien, simplement en envoyant un message, une photo ou une note vocale.</p>
+<h2>Ce que fait l'assistant</h2>
+<div class="grid">
+<div class="card"><h3>📋 Inventaire</h3>Lit la photo de la feuille d'inventaire et remplit le fichier Excel automatiquement.</div>
+<div class="card"><h3>🔄 Transferts</h3>Suit les marchandises envoyées et reçues entre les points de vente.</div>
+<div class="card"><h3>📥 Entrées</h3>Enregistre les marchandises reçues à partir des bons de livraison en PDF.</div>
+<div class="card"><h3>💬 Questions</h3>Répond aux questions sur le stock et la consommation, en darija, français ou wolof.</div>
+</div>
+<h2>Utilisation</h2>
+<p>Le service est réservé aux utilisateurs autorisés. Les messages reçus servent uniquement à répondre
+à la demande de l'utilisateur. Aucun message publicitaire n'est envoyé.</p>
+<h2>Contact</h2>
+<p>Email : __CONTACT__<br>WhatsApp : +212 695-513062</p>
+<p><a class="btn" href="https://wa.me/212695513062">Écrire sur WhatsApp</a></p>
+</main>
+<footer>© 2026 Ad Spy · <a href="/privacy">Politique de confidentialité</a></footer>
+</body></html>"""
+
+
 @app.get("/")
+def site():
+    contact = os.environ.get("CONTACT_EMAIL") or "via WhatsApp"
+    return SITE_HTML.replace("__CONTACT__", contact)
+
+
+@app.get("/health")
 def health():
     lines = ["LM DARB bot خدام ✅"]
     if not ANTHROPIC_API_KEY:
@@ -2567,7 +2614,7 @@ def _keep_awake():
     while True:
         threading.Event().wait(600)
         try:
-            requests.get(f"{PUBLIC_URL}/", timeout=30)
+            requests.get(f"{PUBLIC_URL}/health", timeout=30)
         except Exception:  # noqa: BLE001
             pass
 
