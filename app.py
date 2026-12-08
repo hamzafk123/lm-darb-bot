@@ -54,7 +54,7 @@ def norm_phone(n):
     return d
 
 
-ALLOWED_NUMBERS = {norm_phone(n) for n in re.split(r"[,;\s]+", os.environ.get("ALLOWED_NUMBERS", "")) if n.strip()}
+ALLOWED_NUMBERS = {norm_phone(n) for n in re.split(r"[,;]+", os.environ.get("ALLOWED_NUMBERS", "")) if n.strip()}
 
 # تيليغرام: التوكن كتاخدو من @BotFather
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
