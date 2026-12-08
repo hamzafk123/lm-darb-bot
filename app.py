@@ -1585,6 +1585,9 @@ def stores_context(ch):
 def on_chat(ch, text):
     cmd = text.strip().split()[0].split("@")[0].lower() if text.strip() else ""
     if cmd in LANG_CMDS:
+        if ch.key[2:] not in LANG_ADMINS:
+            getattr(ch, "native_text", ch.text)("⛔ غير الأدمين اللي يقدر يبدل اللغة.")
+            return
         lang = LANG_CMDS[cmd]
         kv_put(f"lang:{ch.key}", lang)
         if isinstance(ch, LangChat):
@@ -1873,6 +1876,8 @@ LANGS = {
     "wolof": ("Wolof", "Wolof du Sénégal (écriture latine, comme on le parle à Dakar)"),
     "fr": ("Français", "français simple"),
 }
+# غير الأدمين اللي يقدر يبدل اللغة (IDs ديال تيليغرام ولا نمر واتساب، مفرقين بفاصلة)
+LANG_ADMINS = {i.strip().lstrip("+") for i in os.environ.get("LANG_ADMINS", "1028612318").split(",") if i.strip()}
 LANG_CMDS = {"/wolof": "wolof", "/darija": "darija", "/francais": "fr", "/fr": "fr"}
 LANG_OK = {"darija": "✅ مزيان، غادي نهضر معاك بالدارجة.",
            "wolof": "✅ Waaw, dinaa la wax ci Wolof léegi. (/darija ngir dellu ci Darija)",
