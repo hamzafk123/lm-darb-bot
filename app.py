@@ -1584,6 +1584,13 @@ def stores_context(ch):
 
 def on_chat(ch, text):
     cmd = text.strip().split()[0].split("@")[0].lower() if text.strip() else ""
+    if cmd in LANG_CMDS:
+        lang = LANG_CMDS[cmd]
+        kv_put(f"lang:{ch.key}", lang)
+        if isinstance(ch, LangChat):
+            ch.lang = lang
+        getattr(ch, "native_text", ch.text)(LANG_OK[lang])
+        return
     if cmd in COMMANDS:
         delete_data(ch, COMMANDS[cmd])
         ch.text(f"🗑️ تمسح ({COMMANDS[cmd]}). صيفط الفيشيات الجداد ملي تبغي.")
@@ -1616,9 +1623,12 @@ def _on_chat(ch, text):
     # الـ system كيتحسب مرة وحدة فكل جواب: إلا تبدل فالوسط (مثلا من بعد edit_excel)، Claude كيرفض
     system = [{"type": "text", "text": CHAT_SYSTEM + rules_block() + data_context() + smart_context(),
                "cache_control": {"type": "ephemeral"}}]  # الكاش ديال Claude: أسرع
+    lang = chat_lang(ch.key)
+    if lang != "darija":
+        system.append({"type": "text", "text": lang_instruction(lang)})
     for _ in range(8):
         msg = claude.messages.create(
-            model=CHAT_MODEL, max_tokens=3000, tools=CHAT_TOOLS, messages=messages, system=system)
+            model=CLAUDE_MODEL if lang == "wolof" else CHAT_MODEL, max_tokens=3000, tools=CHAT_TOOLS, messages=messages, system=system)
         if msg.stop_reason != "tool_use":
             break
         messages.append({"role": "assistant", "content": [b.model_dump() for b in msg.content]})
@@ -1628,7 +1638,7 @@ def _on_chat(ch, text):
     reply = "".join(b.text for b in msg.content if b.type == "text").strip() or "✅"
     if ch.key in _history:
         remember(ch.key, "assistant", reply)
-    ch.text(reply)
+    getattr(ch, "native_text", ch.text)(reply)
 
 
 def date_from_name(fname):
@@ -1857,7 +1867,69 @@ def on_pdf(ch, data, fname):
     remember(ch.key, "assistant", summary)
 
 
+# ---------- اللغات: دارجة (عادي)، Wolof (السنغال)، Français ----------
+LANGS = {
+    "darija": ("الدارجة", ""),
+    "wolof": ("Wolof", "Wolof du Sénégal (écriture latine, comme on le parle à Dakar)"),
+    "fr": ("Français", "français simple"),
+}
+LANG_CMDS = {"/wolof": "wolof", "/darija": "darija", "/francais": "fr", "/fr": "fr"}
+LANG_OK = {"darija": "✅ مزيان، غادي نهضر معاك بالدارجة.",
+           "wolof": "✅ Waaw, dinaa la wax ci Wolof léegi. (/darija ngir dellu ci Darija)",
+           "fr": "✅ D'accord, je te parle en français maintenant. (/darija pour revenir)"}
+
+
+def chat_lang(key):
+    v = kv(f"lang:{key}", "darija")
+    return v if v in LANGS else "darija"
+
+
+def lang_instruction(lang):
+    if lang == "darija":
+        return ""
+    return (f"\n\nمهم بزاف: المستعمل هادا كيهضر {LANGS[lang][1]}. جاوب ديما غير بـ {LANGS[lang][1]}، "
+            "ولكن خلي سميات السلعة، الأرقام، التواريخ، وسميات الفيشيات كيف ما هوما.")
+
+
+def translate(body, lang):
+    """كنترجمو الميساجات الواجدة (ملخص الإنفونتير، الأخطاء...) للغة ديال المستعمل."""
+    if lang == "darija" or not body.strip():
+        return body
+    try:
+        r = claude.messages.create(model=CLAUDE_MODEL, max_tokens=3000, system=(
+            f"Translate the user's message into {LANGS[lang][1]}. Output only the translation. "
+            "Keep unchanged: numbers, product/item names, file names, dates, emojis, line breaks, "
+            "commands starting with /, and French stock terms (INV, Suivi transferts, Entrées, écart)."),
+            messages=[{"role": "user", "content": body}])
+        return "".join(b.text for b in r.content if b.type == "text").strip() or body
+    except Exception:  # noqa: BLE001
+        app.logger.exception("translate")
+        return body
+
+
+class LangChat:
+    """كتلف أي شات (تيليغرام/واتساب): الميساجات كتمشي بلغة المستعمل."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.lang = chat_lang(inner.key)
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def text(self, body):
+        self.inner.text(translate(body, self.lang))
+
+    def native_text(self, body):  # جواب Claude ديجا باللغة الصحيحة
+        self.inner.text(body)
+
+    def button(self, body, label, url):
+        self.inner.button(translate(body, self.lang), label, url)
+
+
 def safely(ch, fn, *args):
+    if not isinstance(ch, LangChat):
+        ch = LangChat(ch)
     try:
         fn(ch, *args)
     except Exception as e:  # noqa: BLE001
