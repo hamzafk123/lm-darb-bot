@@ -676,6 +676,8 @@ def on_image(ch, data, mime):
             try:
                 db.save_inventory(f"{(LAST_DATE or datetime.now()):%Y-%m-%d}", record, summary)
                 invalidate_inventories()
+                n = len(_inventories())
+                summary += f" عندي دابا {n} إنفونتير."
                 summary += "\n\n💾 تحفظ فالتاريخ."
             except Exception:  # noqa: BLE001
                 app.logger.exception("db save_inventory")
@@ -895,11 +897,11 @@ def _inventories():
     except Exception:  # noqa: BLE001
         app.logger.exception("db inventories")
         return []
-    out = [(_d(d), m) for _, d, _, m in invs if _d(d)]
-    out.sort(key=lambda x: x[0])
-    # إلا كانو جوج فنفس النهار، نخليو غير الأخير
+    out = [(_d(d), i, m) for i, d, _, m in invs if _d(d)]
+    out.sort(key=lambda x: (x[0], x[1]))
+    # إلا كانو جوج فنفس النهار، نخليو غير الأخير اللي تزاد
     dedup = {}
-    for d, m in out:
+    for d, _, m in out:
         dedup[d] = m
     return sorted(dedup.items())
 
@@ -1370,26 +1372,137 @@ def _on_chat(ch, text):
     ch.text(reply)
 
 
-def xlsx_kind(data, fname):
-    """INV = فيه عمود STOCK PHYSIQUE. غير هاكا = Suivi transferts (كيفما كانت السمية)."""
+def date_from_name(fname):
+    """«INV_LM_DARB_LE_06_12.xlsx» ولا «06 - 12 LM DARB.xlsx» -> 06/12 (العام ديال دابا)."""
+    d = parse_date(fname)
+    if d:
+        return d
+    m = re.search(r"(?<!\d)(\d{1,2})\s*[-_. /]\s*(\d{1,2})(?!\d)", fname)
+    if not m:
+        return None
+    day, month = int(m.group(1)), int(m.group(2))
+    now = datetime.now()
     try:
-        wb = load_workbook(io.BytesIO(data))  # ماشي read_only: find_layout خاصو c.column
-        return "inv" if any(find_layout(ws) for ws in wb.worksheets) else "transferts"
+        d = datetime(now.year, month, day)
+    except ValueError:
+        return None
+    return d.replace(year=now.year - 1) if d > now else d
+
+
+def _sheet_preview(data, max_rows=80):
+    wb = load_workbook(io.BytesIO(data), data_only=True)
+    out = []
+    for ws in wb.worksheets[:3]:
+        out.append(f"### {ws.title}")
+        for row in ws.iter_rows(max_row=min(ws.max_row, max_rows), values_only=True):
+            vals = [str(v) for v in row if v not in (None, "")]
+            if vals:
+                out.append(" | ".join(vals))
+    return "\n".join(out)
+
+
+def classify_xlsx(data, fname):
+    """inv (فيه STOCK PHYSIQUE) / transferts / inventaire (إنفونتير بشكل آخر) / autre."""
+    try:
+        wb = load_workbook(io.BytesIO(data))
+        if any(find_layout(ws) for ws in wb.worksheets):
+            return "inv", None
     except Exception:  # noqa: BLE001
-        app.logger.exception("xlsx_kind")
-        low = fname.lower()
-        return "transferts" if ("suivi" in low or "transf" in low) else "inv"
+        app.logger.exception("classify_xlsx")
+    low = fname.lower()
+    if "suivi" in low or "transf" in low:
+        return "transferts", None
+    # ما عرفناهش من العناوين: كنسولو Claude
+    try:
+        res = ask_json([{"type": "text", "text": (
+            f"هادا فيشي إكسيل سميتو «{fname}» ديال مطعم LM DARB:\n\n{_sheet_preview(data)}\n\n"
+            "شنو هو؟ inventaire = جرد ديال الستوك (سلعة وكمية كاينة)، transferts = سلعة تصيفطات لمحلات أخرين، "
+            "autre = حاجة أخرى. إلا كان inventaire، عطيني الكمية ديال كل سلعة والتاريخ إلا كان مكتوب. "
+            "جاوب غير بـ JSON: "
+            '{"kind": "inventaire|transferts|autre", "date": "DD/MM/YYYY ولا null", '
+            '"counts": {"<السلعة>": <رقم>}}') + rules_block()}])
+    except Exception:  # noqa: BLE001
+        app.logger.exception("classify llm")
+        return "transferts", None
+    return res.get("kind", "autre"), res
+
+
+def inventory_from_inv(data, fname):
+    """إلا كان فيشي INV معمّر (فيه أرقام فـ STOCK PHYSIQUE)، كنرجعو (التاريخ، السطور)."""
+    wb = load_workbook(io.BytesIO(data), data_only=True)
+    for ws in wb.worksheets:
+        lay = find_layout(ws)
+        if not lay:
+            continue
+        record = []
+        for r, n in inv_products(ws, lay):
+            v = to_num(ws.cell(r, lay["physique"]).value)
+            if v is not None:
+                record.append((n, v, 0, v))
+        if len(record) < 3:
+            return None, []  # موديل خاوي
+        dc = find_date_cell(ws, lay["header_row"])
+        d = None
+        if dc is not None:
+            d = dc.value if isinstance(dc.value, datetime) else parse_date(dc.value)
+        return d or date_from_name(fname), record
+    return None, []
+
+
+def add_to_history(ch, when, record, label):
+    """كيزيد إنفونتير للتاريخ وكيقارنو مع اللي قبلو."""
+    if not db.enabled():
+        return "\n(ما كايناش داتا بيز، ما قدرتش نحفظو فالتاريخ.)"
+    extra = ""
+    try:
+        extra = smart_checks(record, when)
+    except Exception:  # noqa: BLE001
+        app.logger.exception("smart_checks")
+    db.save_inventory(f"{when:%Y-%m-%d}", record, label)
+    invalidate_inventories()
+    n = len(_inventories())
+    msg = f"\n📚 تزاد للتاريخ كإنفونتير ديال {when:%d/%m/%Y} ({len(record)} سلعة). عندي دابا {n} إنفونتير."
+    if n >= 2:
+        msg += "\nتقدر تسولني على الاستهلاك ولا تقارن بين الأيام."
+    return msg + (("\n\n" + extra) if extra else "")
+
+
+def xlsx_kind(data, fname):
+    return classify_xlsx(data, fname)[0]
 
 
 def on_xlsx(ch, data, fname):
-    kind = xlsx_kind(data, fname)
+    kind, info = classify_xlsx(data, fname)
     if kind == "transferts":
         persist_file("transferts", fname, data)
-        ch.text(f"✅ تحفظ «{fname}» كـ Suivi transferts. صيفط دابا التصويرة ديال الإنفونتير.")
-    else:
-        persist_file("inv", fname, data)
-        ch.text(f"✅ تحفظ «{fname}» كـ INV. صيفط دابا التصويرة ديال الإنفونتير.")
-    return kind
+        ch.text(f"✅ تحفظ «{fname}» كـ Suivi transferts.")
+        return "transferts"
+    if kind == "inv":
+        when, record = inventory_from_inv(data, fname)
+        if not record:  # موديل خاوي
+            persist_file("inv", fname, data)
+            ch.text(f"✅ تحفظ «{fname}» كـ INV (موديل). صيفط دابا التصويرة ديال الإنفونتير.")
+            return "inv"
+        when = when or datetime.now()
+        txt = f"✅ «{fname}» إنفونتير معمّر ديال {when:%d/%m/%Y}."
+        # الموديل والإنفونتير الأخير: كنخليو ديما الأجدد فالتاريخ
+        last = _d(kv("inv_model_date"))
+        if not last or when >= last:
+            persist_file("inv", fname, data)
+            persist_file("dernier", fname, data)
+            kv_put("inv_model_date", f"{when:%Y-%m-%d}")
+            txt += " ولا هو الأجدد."
+        else:
+            txt += f" (أقدم من {last:%d/%m}، ما بدلتش الموديل)."
+        ch.text(txt + add_to_history(ch, when, record, fname))
+        return "inv"
+    if kind == "inventaire" and info and info.get("counts"):
+        when = parse_date(info.get("date")) or date_from_name(fname) or datetime.now()
+        record = [(n, v, 0, v) for n, v in ((k, to_num(x)) for k, x in info["counts"].items()) if v is not None]
+        ch.text(f"✅ «{fname}» قريتو كإنفونتير ديال {when:%d/%m/%Y}." + add_to_history(ch, when, record, fname))
+        return "inventaire"
+    ch.text(f"🤔 ما عرفتش شنو هو «{fname}». واش هو INV، fiche suivi، ولا حاجة أخرى؟ قولها ليا وعاود صيفطو.")
+    return "autre"
 
 
 # ---------- السلعة اللي دخلات (PDF: bon de livraison / facture) ----------
@@ -1567,7 +1680,8 @@ def handle_telegram(msg):
                 on_image(ch, tg_download(doc["file_id"]), mime)
             elif fname.lower().endswith((".xlsx", ".xlsm")):
                 kind = on_xlsx(ch, tg_download(doc["file_id"]), fname)
-                tg_save_state(chat_id, kind, doc["file_id"], fname)
+                if kind in ("inv", "transferts"):
+                    tg_save_state(chat_id, kind, doc["file_id"], fname)
             elif mime == "application/pdf" or fname.lower().endswith(".pdf"):
                 restore_files(ch)
                 on_pdf(ch, tg_download(doc["file_id"]), fname)
