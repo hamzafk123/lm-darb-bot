@@ -911,9 +911,33 @@ def manage_transfers_tool(inp):
             kv_put("manual_transfers", lst)
             return f"تحيد: {t['date']} {t['item']} {fmt(to_num(t['qty']) or 0)} {t.get('store')}"
         return "ما لقيتش هاد الرقم."
-    return "\n".join(f"{i}. {t['date']} | {t['item']} ({t.get('inv_name') or '?'}) | "
-                     f"{fmt(to_num(t['qty']) or 0)} | {t.get('store')}" for i, t in enumerate(lst, 1)) \
-        or "حتى ترانسفير مسجل بالهضرة."
+    out = ["📝 المسجلين بالهضرة:"]
+    out += [f"{i}. {t['date']} | {t['item']} ({t.get('inv_name') or '?'}) | "
+            f"{fmt(to_num(t['qty']) or 0)} | {t.get('store')}" for i, t in enumerate(lst, 1)] or ["(حتى واحد)"]
+    out.append("\n📄 من fiche suivi:")
+    if os.path.exists(TRANSFERS_PATH):
+        names = []
+        try:
+            wb = load_workbook(INV_PATH)
+            for ws in wb.worksheets:
+                lay = find_layout(ws)
+                if lay:
+                    names = [n for _, n in inv_products(ws, lay)]
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            tot = {}
+            for ln in read_transfers(names):
+                q = (to_num(ln.get("qty")) or 0) * (to_num(ln.get("multiplier")) or 1)
+                key = (ln.get("inv_name") or f"{ln.get('item')} (ما كاينش فالـ INV)", ln.get("store") or "?")
+                tot[key] = tot.get(key, 0) + q
+            out += [f"- {n} | {fmt(q)} | {st}" for (n, st), q in sorted(tot.items())] or ["(خاوية)"]
+        except Exception as e:  # noqa: BLE001
+            out.append(f"(ما قدرتش نقراها: {e})")
+    else:
+        out.append("(ما كايناش، صيفطها)")
+    return "\n".join(out)
 
 
 def transfers_net():
@@ -1169,7 +1193,9 @@ TRANSFER_TOOL = {
 
 MANAGE_TRANSFERS_TOOL = {
     "name": "manage_transfers",
-    "description": "list: كيعرض الترانسفيرات المسجلين بالهضرة. remove: كيحيد واحد بالرقم (إلا تسجل غلط ولا المستعمل بدل رأيه).",
+    "description": ("list: كيعرض كاع الترانسفيرات: اللي فـ fiche suivi (مجموعين حسب السلعة والمحل) واللي تسجلو بالهضرة. "
+                    "ملي المستعمل كيقول «وريني الترانسفيرات» استعمل list. "
+                    "remove: كيحيد واحد من اللي تسجلو بالهضرة بالرقم."),
     "input_schema": {"type": "object", "properties": {
         "action": {"type": "string", "enum": ["list", "remove"]}, "number": {"type": "integer"}},
         "required": ["action"]},
