@@ -167,3 +167,20 @@ def delete_inventories():
     _exec("DELETE FROM inventory_lines WHERE inventory_id IN (SELECT id FROM inventories WHERE scope = ?)",
           (SCOPE,))
     _exec("DELETE FROM inventories WHERE scope = ?", (SCOPE,))
+
+
+def update_inventory_value(inv_date, item, value):
+    """كيصلح رقم فإنفونتير محفوظ (آخر واحد ديال داك النهار)."""
+    rows = _exec("SELECT id FROM inventories WHERE scope = ? AND inv_date = ? ORDER BY id DESC LIMIT 1",
+                 (SCOPE, inv_date), fetch=True)
+    if not rows:
+        return False
+    inv_id = rows[0][0]
+    hit = _exec("SELECT item FROM inventory_lines WHERE inventory_id = ? AND item = ?", (inv_id, item), fetch=True)
+    if hit:
+        _exec("UPDATE inventory_lines SET physique = ?, counted = ? WHERE inventory_id = ? AND item = ?",
+              (value, value, inv_id, item))
+    else:
+        _exec("INSERT INTO inventory_lines (inventory_id, item, counted, transfers, physique) VALUES (?, ?, ?, 0, ?)",
+              (inv_id, item, value, value))
+    return True

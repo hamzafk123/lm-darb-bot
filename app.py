@@ -457,7 +457,13 @@ def ask_json(content, max_tokens=4000):
     return json.loads(m.group(0))
 
 
-def read_count_photo(img_bytes, mime, product_names):
+def read_count_photo(img_bytes, mime, product_names, prev=None):
+    hint = ""
+    if prev:
+        hint = ("\nللمقارنة برك (ما تنقلش هاد الأرقام): هادو الأرقام ديال آخر إنفونتير:\n"
+                + "، ".join(f"{n}={fmt(v)}" for n, v in prev.items() if v is not None) +
+                "\nإلا شي رقم قريتيه فالورقة بعيد بزاف على اللي فات ولا الكتابة فيها شك (بحال 1/7، 4/9، 0/6)، "
+                "حط القراية ديالك فـ counts، وزيد السمية فـ check مع سبب قصير.\n")
     prompt = (
         "هادي تصويرة ديال ورقة الإنفونتير مكتوبة باليد ديال مطعم LM DARB.\n"
         "هاهي لائحة السلعة كيفما مكتوبة فالفيشي INV (استعمل نفس السميات بالضبط):\n"
@@ -469,8 +475,8 @@ def read_count_photo(img_bytes, mime, product_names):
         "جاوب غير بـ JSON بهاد الشكل، بلا حتى كلام آخر:\n"
         "إلا كان مكتوب التاريخ فالورقة، عطيه فـ date بشكل DD/MM/YYYY (إلا ما كانش، null).\n"
         '{"counts": {"<السمية من اللائحة>": <رقم>}, "unclear": ["<السمية>"], "unmatched": ["<كيفما مكتوبة فالتصويرة>"], '
-        '"date": "<DD/MM/YYYY ولا null>"}'
-    ) + rules_block()
+        '"date": "<DD/MM/YYYY ولا null>", "check": {"<السمية>": "<علاش>"}}'
+    ) + hint + rules_block()
     return ask_json([
         {"type": "image", "source": {"type": "base64", "media_type": mime or "image/jpeg",
                                      "data": base64.b64encode(img_bytes).decode()}},
@@ -568,7 +574,13 @@ def process_inventory(img_bytes, mime, store_names=()):
     names = [n for _, n in products]
     row_of = {n: r for r, n in products}
 
-    photo = read_count_photo(img_bytes, mime, names)
+    prev = {}
+    try:
+        invs = _inventories()
+        prev = invs[-1][1] if invs else {}
+    except Exception:  # noqa: BLE001
+        pass
+    photo = read_count_photo(img_bytes, mime, names, prev)
     counts = {k: to_num(v) or 0 for k, v in photo.get("counts", {}).items() if k in row_of}
 
     # الترانسفيرات: الجمع كيتدار هنا فالكود
@@ -638,6 +650,12 @@ def process_inventory(img_bytes, mime, store_names=()):
         lines.append("\n🔴 سالات (0): " + "، ".join(zero[:30]))
     if shelf_empty:
         lines.append("\n🟠 سالات فالرف (ولكن كاينة عند المحلات): " + "، ".join(shelf_empty[:30]))
+    if photo.get("check"):
+        lines.append("\n🔍 تأكد من هاد الأرقام (بعاد على اللي فات ولا الكتابة فيها شك):")
+        lines += [f"- {n}: قريت {fmt(counts.get(n, 0))}"
+                  + (f"، المرة اللي فاتت {fmt(prev[n])}" if prev.get(n) is not None else "") + f" ({why})"
+                  for n, why in photo["check"].items() if n in row_of]
+        lines.append("إلا شي واحد غالط، قولها ليا (مثلا «POLLO راه 79») ونصلحو ونتعلم.")
     if photo.get("unclear"):
         lines.append("\n❓ أرقام ما بانوش (درت 0): " + "، ".join(photo["unclear"]))
     if photo.get("unmatched"):
@@ -677,7 +695,7 @@ def on_image(ch, data, mime):
                 db.save_inventory(f"{(LAST_DATE or datetime.now()):%Y-%m-%d}", record, summary)
                 invalidate_inventories()
                 n = len(_inventories())
-                summary += f" عندي دابا {n} إنفونتير."
+                summary += f"\n📚 عندي دابا {n} إنفونتير فالتاريخ."
                 summary += "\n\n💾 تحفظ فالتاريخ."
             except Exception:  # noqa: BLE001
                 app.logger.exception("db save_inventory")
@@ -788,10 +806,51 @@ def kv_put(k, v):
 
 def rules_block():
     rules = kv("rules", []) or []
-    if not rules:
-        return ""
-    return ("\n\nقواعد خاصة علمهم ليك المستعمل (طبقهم ديما، وهوما أولى من أي حاجة أخرى):\n"
-            + "\n".join(f"{i}. {r}" for i, r in enumerate(rules, 1)) + "\n")
+    lessons = kv("lessons", []) or []
+    out = ""
+    if rules:
+        out += ("\n\nقواعد خاصة علمهم ليك المستعمل (طبقهم ديما، وهوما أولى من أي حاجة أخرى):\n"
+                + "\n".join(f"{i}. {r}" for i, r in enumerate(rules, 1)) + "\n")
+    if lessons:
+        out += ("\nدروس تعلمتيهم من أخطاء فاتت (ما تعاودش نفس الغلطة):\n"
+                + "\n".join(f"- {x['lesson']}" for x in lessons[-40:]) + "\n")
+    return out
+
+
+def lesson_tool(inp):
+    """كيحفظ درس من غلطة، باش ما تتعاودش."""
+    lessons = list(kv("lessons", []) or [])
+    act = inp.get("action", "add")
+    if act == "list":
+        return "\n".join(f"{i}. {x['lesson']} ({x['date']})" for i, x in enumerate(lessons, 1)) or "حتى درس."
+    if act == "remove":
+        i = int(inp.get("number") or 0)
+        if 1 <= i <= len(lessons):
+            x = lessons.pop(i - 1)
+            kv_put("lessons", lessons)
+            return f"تحيد الدرس: {x['lesson']}"
+        return "ما لقيتش هاد الرقم."
+    lesson = (inp.get("lesson") or "").strip()
+    if not lesson:
+        return "خاص الدرس."
+    if any(norm(lesson) == norm(x["lesson"]) for x in lessons):
+        return "هاد الدرس ديجا محفوظ."
+    lessons.append({"lesson": lesson, "mistake": inp.get("mistake", ""), "date": datetime.now().strftime("%d/%m/%Y")})
+    kv_put("lessons", lessons[-80:])
+    return f"تحفظ الدرس رقم {len(lessons)}."
+
+
+def fix_inventory_tool(inp):
+    """كيصلح رقم غالط فإنفونتير محفوظ فالتاريخ."""
+    if not db.enabled():
+        return "ما كايناش داتا بيز."
+    d = _d(inp.get("date")) or (_inventories()[-1][0] if _inventories() else None)
+    v = to_num(inp.get("value"))
+    if not d or v is None or not inp.get("item"):
+        return "خاص التاريخ، السلعة، والرقم الصحيح."
+    ok = db.update_inventory_value(f"{d:%Y-%m-%d}", inp["item"], v)
+    invalidate_inventories()
+    return f"تصلح فالتاريخ: {inp['item']} = {fmt(v)} ({d:%d/%m})" if ok else f"ما لقيتش إنفونتير ديال {d:%d/%m}."
 
 
 def rule_tool(inp):
@@ -992,6 +1051,30 @@ def smart_context():
             for t in mt[-60:]))
     return ("\n\n" + "\n\n".join(parts)) if parts else ""
 
+
+LESSON_TOOL = {
+    "name": "learn_lesson",
+    "description": (
+        "ملي المستعمل كيصحح ليك شي غلطة (رقم غالط فالقراية، سلعة تطابقات غلط، فيشي تفهم غلط، جواب غالط...)، "
+        "من بعد ما تصلحها، استعمل هاد الأداة باش تحفظ درس عام وقصير يمنعك تعاودها "
+        "(مثلا: «فخط اليد ديال الورقة، 7 كتشبه لـ 1: إلا الرقم ما منطقيش قارنو مع الإنفونتير اللي فات»، "
+        "«Poulet Suprême ≠ POLLO، عندو سطر بوحدو»). action=list باش تعرضهم، remove باش تحيد بالرقم."),
+    "input_schema": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["add", "list", "remove"]},
+        "lesson": {"type": "string", "description": "الدرس، قاعدة عامة واضحة"},
+        "mistake": {"type": "string", "description": "شنو كانت الغلطة بالضبط"},
+        "number": {"type": "integer"}}, "required": ["action"]},
+}
+
+FIX_INVENTORY_TOOL = {
+    "name": "fix_inventory",
+    "description": ("كيصلح رقم غالط فإنفونتير محفوظ فالتاريخ (باش الاستهلاك والمقارنات يبقاو صحاح). "
+                    "item = السمية بالضبط كيفما فالـ INV. date = DD/MM/YYYY (الافتراضي آخر إنفونتير). "
+                    "إلا الرقم غالط حتى فالفيشي، صلحو حتى بـ edit_excel (file=dernier)."),
+    "input_schema": {"type": "object", "properties": {
+        "item": {"type": "string"}, "value": {"type": "number"}, "date": {"type": "string"}},
+        "required": ["item", "value"]},
+}
 
 RULE_TOOL = {
     "name": "manage_rule",
@@ -1228,6 +1311,9 @@ CHAT_SYSTEM = (
     "عندك تحكم كامل فالفيشيات الإكسيل: ملي يطلب منك تبدل شي حاجة (قيمة، سمية، سطر، عمود، فورميل، لون...)، "
     "قرا الفيشي بـ read_excel باش تعرف العناوين، ومن بعد بدل بـ edit_excel. ملي يقول رجع/غلطتي، استعمل undo_excel. "
     "إلا ما قالش شمن فيشي، بدل inv (الموديل). "
+    "التعلم من الأخطاء: ملي المستعمل كيقول ليك غلطتي ولا كيصحح ليك شي حاجة (رقم، سلعة، تاريخ، جواب)، "
+    "1) صلح الغلطة (edit_excel و/ولا fix_inventory)، 2) فكر علاش وقعات، 3) حفظ درس عام بـ learn_lesson، "
+    "4) قول ليه باختصار شنو صلحتي وشنو تعلمتي. وطبق ديما الدروس اللي فاتو. "
     "ما تخترعش الأرقام. القواعد: الرقم اللي ما بانش = 0، الترانسفيرات كتزاد لـ STOCK PHYSIQUE، "
     "PLATEAU PIZZA × 12 = PATON PIZZA. إلا طلب منك تمسح شي داتا قديمة (Suivi، INV، آخر إنفونتير، "
     "الهضرة، ولا كلشي)، استعمل delete_data وقولو شنو تمسح. إلا ما كانش واضح شنو بغا يمسح، سولو قبل.\n\nالداتا:\n"
@@ -1298,6 +1384,10 @@ def run_tool(ch, name, inp):  # noqa: C901
     try:
         if name == "manage_rule":
             return rule_tool(inp)
+        if name == "learn_lesson":
+            return lesson_tool(inp)
+        if name == "fix_inventory":
+            return fix_inventory_tool(inp)
         if name == "record_transfer":
             return transfer_tool(inp)
         if name == "set_minimum":
@@ -1932,5 +2022,5 @@ if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))
 
 
-CHAT_TOOLS = [DELETE_TOOL, RULE_TOOL, TRANSFER_TOOL, MIN_TOOL, CONSUMPTION_TOOL,
+CHAT_TOOLS = [DELETE_TOOL, RULE_TOOL, LESSON_TOOL, FIX_INVENTORY_TOOL, TRANSFER_TOOL, MIN_TOOL, CONSUMPTION_TOOL,
               READ_EXCEL_TOOL, EDIT_EXCEL_TOOL, UNDO_EXCEL_TOOL]
