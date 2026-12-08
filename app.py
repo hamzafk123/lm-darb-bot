@@ -8,6 +8,7 @@ LM DARB - bot ديال الإنفونتير فواتساب وتيليغرام.
 """
 import base64
 import hashlib
+import hmac
 import io
 import json
 import netrc  # noqa: F401  مهم: requests كيستوردها وسط الثريدات وكتسد (import lock) على Python 3.14
@@ -34,6 +35,11 @@ ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")  # قراية الصور والـ PDF (دقة)
 CHAT_MODEL = os.environ.get("CHAT_MODEL", "claude-haiku-5-5")       # الهضرة (سرعة)
 GRAPH_VERSION = os.environ.get("GRAPH_VERSION", "v21.0")
+# Bird (واتساب بلا Meta Developer): BIRD_API_KEY (bk_eu1_...) و BIRD_FROM (النمرة اللي مكونيكطية فـ Bird، بحال +2126...)
+BIRD_API_KEY = os.environ.get("BIRD_API_KEY", "").strip()
+BIRD_FROM = os.environ.get("BIRD_FROM", "").strip()
+_bird_region = (re.match(r"b[km]_([a-z]+\d)_", BIRD_API_KEY) or [None, "us1"])[1]
+BIRD_API = f"https://{_bird_region}.platform.bird.com/v1"
 # النمر اللي عندهم الحق يستعملو البوت، مفرّقين بفاصلة، بلا + (مثلاً 2126XXXXXXXX)
 ALLOWED_NUMBERS = {n.strip().lstrip("+") for n in os.environ.get("ALLOWED_NUMBERS", "").split(",") if n.strip()}
 
@@ -129,6 +135,60 @@ class WhatsAppChat:
 
     def button(self, body, label, url):
         self.text(f"{body}\n\n{label}:\n{url}")
+
+
+# ---------- واتساب عبر Bird ----------
+_bird_files = {}  # token -> (bytes, filename, expires) : Bird كياخد الفيشيات من رابط عمومي
+
+
+def bird_headers():
+    return {"Authorization": f"Bearer {BIRD_API_KEY}"}
+
+
+def bird_send(to, content):
+    r = requests.post(f"{BIRD_API}/whatsapp/messages", headers=bird_headers(),
+                      json={"to": to, "from": BIRD_FROM, **content}, timeout=30)
+    log_event(f"bird send {r.status_code} {'' if r.ok else r.text[:200]}")
+    return r
+
+
+def bird_media(message_id, media_id):
+    r = requests.get(f"{BIRD_API}/whatsapp/messages/{message_id}/media/{media_id}",
+                     headers=bird_headers(), allow_redirects=False, timeout=30)
+    if r.status_code in (301, 302, 303, 307, 308):  # رابط موقّع: ما نصيفطوش الـ token معاه
+        r = requests.get(r.headers["Location"], timeout=60)
+    r.raise_for_status()
+    return r.content, r.headers.get("Content-Type", "").split(";")[0]
+
+
+class BirdChat:
+    def __init__(self, to):
+        self.to = to
+        self.key = f"wa{str(to).lstrip('+')}"
+
+    def typing(self):
+        pass
+
+    def text(self, body):
+        for i in range(0, len(body), 4000):
+            bird_send(self.to, {"text": {"body": body[i:i + 4000]}})
+
+    def document(self, data, filename):
+        tok = base64.urlsafe_b64encode(os.urandom(18)).decode().rstrip("=")
+        now = datetime.now().timestamp()
+        for k in [k for k, v in _bird_files.items() if v[2] < now]:
+            _bird_files.pop(k, None)
+        _bird_files[tok] = (data, filename, now + 3600)
+        r = bird_send(self.to, {"document": {"url": f"{PUBLIC_URL}/f/{tok}/{filename}", "filename": filename}})
+        if not r.ok:
+            self.text(f"❌ ما قدرتش نصيفط {filename}")
+        return None
+
+    def button(self, body, label, url):
+        r = bird_send(self.to, {"interactive": {"type": "cta_url", "body_text": body[:1024],
+                                                "cta_url": {"text": label[:20], "url": url}}})
+        if not r.ok:
+            self.text(f"{body}\n\n{label}:\n{url}")
 
 
 # ---------- تيليغرام ----------
@@ -1806,7 +1866,9 @@ def safely(ch, fn, *args):
         ch.text(f"❌ وقع مشكل: {e}")
 
 
-def handle_message(msg):
+def handle_message(msg, chat_cls=None, dl=None):
+    chat_cls = chat_cls or WhatsAppChat
+    dl = dl or download_media
     phone, bsuid = msg.get("_phone", ""), msg.get("_bsuid", "")
     sender = phone or bsuid
     log_event(f"wa incoming from ...{phone[-4:]} bsuid={'yes' if bsuid else 'no'} type={msg.get('type')}")
@@ -1815,24 +1877,24 @@ def handle_message(msg):
         return
     if ALLOWED_NUMBERS and not ({phone, bsuid} & ALLOWED_NUMBERS):
         log_event(f"wa REJECTED ...{sender[-4:]} (ماشي فـ ALLOWED_NUMBERS)")
-        send_text(sender, "⛔ ما عندكش الحق تستعمل هاد البوت.\n"
+        chat_cls(sender).text("⛔ ما عندكش الحق تستعمل هاد البوت.\n"
                   + (f"الرقم ديالك: {phone}\n" if phone else "")
                   + (f"الـ ID ديالك: {bsuid}\n" if bsuid else "")
                   + "زيد واحد منهم فـ ALLOWED_NUMBERS فـ Render.")
         return
-    ch = WhatsAppChat(sender)
+    ch = chat_cls(sender)
 
     def run(ch):
         t = msg.get("type")
         if t in ("image", "document"):
             restore_files(ch)
         if t == "image":
-            data, mime = download_media(msg["image"]["id"])
+            data, mime = dl(msg["image"]["id"])
             on_image(ch, data, mime)
         elif t == "document":
             doc = msg["document"]
             fname = doc.get("filename", "")
-            data, mime = download_media(doc["id"])
+            data, mime = dl(doc["id"])
             if fname.lower().endswith((".xlsx", ".xlsm")):
                 on_xlsx(ch, data, fname)
             elif fname.lower().endswith(".pdf") or mime == "application/pdf":
@@ -1933,6 +1995,72 @@ def incoming():
     return "ok", 200  # كنجاوبو Meta بالزربة باش ما تعاودش تصيفط
 
 
+def bird_secret():
+    return os.environ.get("BIRD_WEBHOOK_SECRET", "") or kv("bird_whsec", "") or ""
+
+
+def bird_verify(raw):
+    sec = bird_secret()
+    if not sec:
+        return False
+    wid, ts = request.headers.get("webhook-id", ""), request.headers.get("webhook-timestamp", "")
+    try:
+        if abs(datetime.now().timestamp() - int(ts)) > 300:
+            return False
+        key = base64.b64decode(sec.split("_", 1)[1] if sec.startswith("whsec_") else sec)
+    except Exception:  # noqa: BLE001
+        return False
+    want = base64.b64encode(hmac.new(key, f"{wid}.{ts}.".encode() + raw, hashlib.sha256).digest()).decode()
+    return any(hmac.compare_digest(want, p.split(",", 1)[-1])
+               for p in request.headers.get("webhook-signature", "").split())
+
+
+@app.post("/bird")
+def bird_incoming():
+    raw = request.get_data()
+    if not bird_verify(raw):
+        log_event("bird REJECTED (signature)")
+        return "forbidden", 403
+    ev = json.loads(raw or b"{}")
+    d = ev.get("data") or {}
+    if ev.get("type") != "whatsapp.received" or d.get("direction", "inbound") != "inbound":
+        return "ok", 200
+    mid = d.get("whatsapp_id") or d.get("id") or ""
+    with _lock:
+        if mid in _seen_ids:
+            return "ok", 200
+        _seen_ids.add(mid)
+    frm = d.get("from") or {}
+    phone = str(frm.get("phone_number") or "")
+    msg = {"_phone": phone.lstrip("+"), "_bsuid": frm.get("bsuid") or ""}
+    if "text" in d:
+        msg.update(type="text", text={"body": d["text"].get("body", "")})
+    elif "interactive_reply" in d:
+        ir = d["interactive_reply"]
+        msg.update(type="text", text={"body": (ir.get("button") or ir.get("list_row") or ir.get("list") or {}).get("text", "")})
+    elif "image" in d:
+        msg.update(type="image", image={"id": d["image"].get("id")})
+    elif "document" in d:
+        msg.update(type="document", document={"id": d["document"].get("id"),
+                                              "filename": d["document"].get("filename", "")})
+    else:
+        msg["type"] = "other"
+    to = phone or msg["_bsuid"]
+    threading.Thread(target=handle_message, args=(msg,), daemon=True,
+                     kwargs={"chat_cls": lambda _s: BirdChat(to),
+                             "dl": lambda media_id: bird_media(mid, media_id)}).start()
+    return "ok", 200
+
+
+@app.get("/f/<tok>/<name>")
+def bird_file(tok, name):
+    item = _bird_files.get(tok)
+    if not item or item[2] < datetime.now().timestamp():
+        return "not found", 404
+    return item[0], 200, {"Content-Type": "application/octet-stream",
+                          "Content-Disposition": f'attachment; filename="{item[1]}"'}
+
+
 @app.post("/telegram")
 def telegram_incoming():
     if not TELEGRAM_TOKEN or request.headers.get("X-Telegram-Bot-Api-Secret-Token") != TELEGRAM_SECRET:
@@ -2021,6 +2149,32 @@ ni utilisées à des fins publicitaires. Le contenu des messages est traité par
 WABA_ID = os.environ.get("WABA_ID", "1760868365372997")
 
 
+@app.get("/bird/setup")
+@admin_only
+def bird_setup():
+    """كيربط الويبهوك ديال Bird بـ /bird وكيحفظ السر (مرة وحدة)."""
+    if not BIRD_API_KEY:
+        return "ناقص BIRD_API_KEY فـ Render", 400
+    out = []
+    nums = requests.get(f"{BIRD_API}/whatsapp/numbers", headers=bird_headers(),
+                        params={"scope": "workspace"}, timeout=30)
+    out.append(f"numbers {nums.status_code}: " + ", ".join(
+        f"{n.get('phone_number')} ({n.get('status')})" for n in (nums.json().get("data", []) if nums.ok else [])))
+    if not BIRD_FROM:
+        out.append("⚠️ ناقص BIRD_FROM فـ Render (النمرة اللي connected)")
+    if bird_secret() and request.args.get("force") != "1":
+        out.append("webhook: ✅ ديجا مربوط (زيد &force=1 باش تعاود)")
+    else:
+        r = requests.post(f"{BIRD_API}/webhooks", headers=bird_headers(), json={
+            "url": f"{PUBLIC_URL}/bird", "events": ["whatsapp.received"], "description": "LM DARB bot"}, timeout=30)
+        if r.ok and r.json().get("secret"):
+            kv_put("bird_whsec", r.json()["secret"])
+            out.append("webhook: ✅ تربط")
+        else:
+            out.append(f"webhook: ❌ {r.status_code} {r.text[:300]}")
+    return "<br>".join(out)
+
+
 @app.get("/wa/setup")
 @admin_only
 def wa_setup():
@@ -2085,6 +2239,9 @@ def health():
     wa_missing = [k for k, v in {"WHATSAPP_TOKEN": WHATSAPP_TOKEN, "PHONE_NUMBER_ID": PHONE_NUMBER_ID,
                                   "VERIFY_TOKEN": VERIFY_TOKEN}.items() if not v]
     lines.append("WhatsApp: " + ("✅" if not wa_missing else "❌ ناقصين " + ", ".join(wa_missing)))
+    lines.append("WhatsApp (Bird): " + ("✅" if BIRD_API_KEY and BIRD_FROM and bird_secret() else
+                 "❌ ناقص " + ", ".join(k for k, v in {"BIRD_API_KEY": BIRD_API_KEY, "BIRD_FROM": BIRD_FROM,
+                                                     "webhook (/bird/setup)": bird_secret()}.items() if not v)))
     if not db.enabled():
         lines.append("Mémoire: ❌ ناقص DATABASE_URL (الذاكرة الدايمة)")
     else:
