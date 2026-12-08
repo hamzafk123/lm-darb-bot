@@ -41,7 +41,20 @@ BIRD_FROM = os.environ.get("BIRD_FROM", "").strip()
 _bird_region = (re.match(r"b[km]_([a-z]+\d)_", BIRD_API_KEY) or [None, "us1"])[1]
 BIRD_API = f"https://{_bird_region}.platform.bird.com/v1"
 # النمر اللي عندهم الحق يستعملو البوت، مفرّقين بفاصلة، بلا + (مثلاً 2126XXXXXXXX)
-ALLOWED_NUMBERS = {n.strip().lstrip("+") for n in os.environ.get("ALLOWED_NUMBERS", "").split(",") if n.strip()}
+def norm_phone(n):
+    """+212 6-28 / 00212... / 0628... -> 212628..."""
+    n = str(n).strip()
+    if re.fullmatch(r"[A-Z]{2}\.\d+", n):  # BSUID
+        return n
+    d = re.sub(r"\D", "", n)
+    if d.startswith("00"):
+        d = d[2:]
+    if len(d) == 10 and d.startswith("0"):
+        d = "212" + d[1:]
+    return d
+
+
+ALLOWED_NUMBERS = {norm_phone(n) for n in re.split(r"[,;\s]+", os.environ.get("ALLOWED_NUMBERS", "")) if n.strip()}
 
 # تيليغرام: التوكن كتاخدو من @BotFather
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
@@ -2117,7 +2130,7 @@ def handle_message(msg, chat_cls=None, dl=None):
     if not sender:
         log_event("wa incoming بلا رقم وبلا BSUID")
         return
-    if ALLOWED_NUMBERS and not ({phone, bsuid} & ALLOWED_NUMBERS):
+    if ALLOWED_NUMBERS and not ({norm_phone(phone) if phone else "", bsuid} & ALLOWED_NUMBERS):
         log_event(f"wa REJECTED ...{sender[-4:]} (ماشي فـ ALLOWED_NUMBERS)")
         chat_cls(sender).text("⛔ ما عندكش الحق تستعمل هاد البوت.\n"
                   + (f"الرقم ديالك: {phone}\n" if phone else "")
