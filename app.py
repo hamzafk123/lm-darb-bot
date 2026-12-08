@@ -592,6 +592,7 @@ def process_inventory(img_bytes, mime, store_names=()):
         if inv in row_of and q:
             added[inv] = added.get(inv, 0) + q * (to_num(ln.get("multiplier")) or 1)
     for inv, q in transfers_net().items():  # الترانسفيرات المسجلين بالهضرة
+        inv = match_name(inv, list(row_of)) or inv
         if inv in row_of:
             added[inv] = added.get(inv, 0) + q
 
@@ -874,17 +875,45 @@ def manual_transfers():
     return kv("manual_transfers", []) or []
 
 
+def add_entry(item, inv_name, qty, source, date=None, note="Telegram"):
+    """كيزيد دخول لسجل Entrées (بحال PDF) بلا ما يصيفط الفيشي."""
+    rows = load_entrees()
+    rows.append({"Date": (date or datetime.now()).strftime("%d/%m/%Y"), "Fournisseur": source,
+                 "N° document": "", "Article": item, "Quantité": qty, "Unité": "",
+                 "Article INV": inv_name, "Fichier": note})
+    persist_file("entrees", "Entrees LM DARB.xlsx", entrees_xlsx(rows))
+
+
 def transfer_tool(inp):
     q = to_num(inp.get("qty"))
     if not q or not inp.get("item"):
         return "خاص السلعة والكمية."
+    if inp.get("direction") == "in":  # سلعة جات من محل آخر = دخول، ماشي سلفة
+        add_entry(inp["item"], inp.get("inv_name"), abs(q), inp.get("store") or "محل LM",
+                  _d(inp.get("date")) or datetime.now(), "وصل من محل")
+        return f"تسجل كدخول: {fmt(abs(q))} {inp['item']} وصلو من {inp.get('store') or 'محل آخر'}."
     sign = -1 if inp.get("direction") == "back" else 1
-    t = {"date": datetime.now().strftime("%d/%m/%Y"), "item": inp["item"], "inv_name": inp.get("inv_name"),
+    t = {"date": (_d(inp.get("date")) or datetime.now()).strftime("%d/%m/%Y"), "item": inp["item"],
+         "inv_name": inp.get("inv_name"),
          "qty": sign * abs(q), "store": inp.get("store") or ""}
     lst = manual_transfers() + [t]
     kv_put("manual_transfers", lst)
     word = "رجعات" if sign < 0 else "تصيفطات"
     return f"تسجل: {word} {fmt(abs(q))} {inp['item']}" + (f" ({t['store']})" if t["store"] else "")
+
+
+def manage_transfers_tool(inp):
+    lst = manual_transfers()
+    if inp.get("action") == "remove":
+        i = int(inp.get("number") or 0)
+        if 1 <= i <= len(lst):
+            t = lst.pop(i - 1)
+            kv_put("manual_transfers", lst)
+            return f"تحيد: {t['date']} {t['item']} {fmt(to_num(t['qty']) or 0)} {t.get('store')}"
+        return "ما لقيتش هاد الرقم."
+    return "\n".join(f"{i}. {t['date']} | {t['item']} ({t.get('inv_name') or '?'}) | "
+                     f"{fmt(to_num(t['qty']) or 0)} | {t.get('store')}" for i, t in enumerate(lst, 1)) \
+        or "حتى ترانسفير مسجل بالهضرة."
 
 
 def transfers_net():
@@ -921,16 +950,39 @@ def _d(s):
     return parse_date(s)
 
 
-def _entries_between(start, end):
-    """السلعة اللي دخلات (من سجل PDF) بين جوج تواريخ: start < date <= end."""
+def match_name(text, names):
+    """كيلقى السلعة ديال الإنفونتير اللي كتطابق مع شي سمية (Article INV ولا السمية ديال الـ PDF)."""
+    t = norm(text)
+    if not t:
+        return None
+    by_norm = {norm(n): n for n in names}
+    if t in by_norm:
+        return by_norm[t]
+    words = set(t.split())
+    best = None
+    for k, n in by_norm.items():
+        if k and (set(k.split()) <= words):
+            if not best or len(k) > len(norm(best)):
+                best = n
+    return best
+
+
+def _entries_between(start, end, names=()):
+    """السلعة اللي دخلات (سجل PDF + اللي وصل من محلات أخرين) بين جوج تواريخ: start < date <= end.
+    كترجع {سمية الإنفونتير: الكمية}."""
     tot = {}
     try:
         rows = load_entrees()
     except Exception:  # noqa: BLE001
         rows = []
     for r in rows:
-        d, n, q = _d(r.get("Date")), r.get("Article INV"), to_num(r.get("Quantité"))
-        if d and n and q and start < d <= end:
+        d, q = _d(r.get("Date")), to_num(r.get("Quantité"))
+        if not (d and q and start < d <= end):
+            continue
+        n = (match_name(r.get("Article INV"), names) or match_name(r.get("Article"), names)
+             if names else r.get("Article INV"))
+        n = n or r.get("Article INV")
+        if n:
             tot[n] = tot.get(n, 0) + q
     return tot
 
@@ -965,28 +1017,42 @@ def _inventories():
     return sorted(dedup.items())
 
 
-def consumption(days=7, item=None):
+def consumption(days=7, item=None, date_from=None, date_to=None):
     """الاستهلاك = الستوك ديال البداية + اللي دخل − الستوك ديال اللخر."""
     invs = _inventories()
     if len(invs) < 2:
-        return "خاصني على الأقل جوج إنفونتيرات محفوظين باش نحسب الاستهلاك."
-    end_d, end_m = invs[-1]
-    limit = end_d.toordinal() - days
-    start = [x for x in invs[:-1] if x[0].toordinal() >= limit] or [invs[-2]]
-    start_d, start_m = start[0]
+        return f"خاصني على الأقل جوج إنفونتيرات محفوظين باش نحسب الاستهلاك (عندي {len(invs)})."
+    if date_from or date_to:
+        a_d, b_d = _d(date_from), _d(date_to)
+        cand = [x for x in invs if (not a_d or x[0] >= a_d) and (not b_d or x[0] <= b_d)]
+        if len(cand) < 2:
+            return ("ما لقيتش جوج إنفونتيرات فهاد المدة. التواريخ اللي عندي: "
+                    + "، ".join(f"{d:%d/%m}" for d, _ in invs))
+        (start_d, start_m), (end_d, end_m) = cand[0], cand[-1]
+    else:
+        end_d, end_m = invs[-1]
+        limit = end_d.toordinal() - days
+        start = [x for x in invs[:-1] if x[0].toordinal() >= limit] or [invs[-2]]
+        start_d, start_m = start[0]
     n_days = max(1, (end_d - start_d).days)
-    ent = _entries_between(start_d, end_d)
+    # كنطابقو السميات بلا ما نتأثرو بالحروف الكبار/الصغار والفراغات
+    s_map = {norm(k): (k, v) for k, v in start_m.items()}
+    e_map = {norm(k): (k, v) for k, v in end_m.items()}
+    names = [k for k, _ in list(s_map.values()) + list(e_map.values())]
+    ent = {norm(k): v for k, v in _entries_between(start_d, end_d, names).items()}
     rows = []
-    for n in sorted(set(start_m) | set(end_m)):
-        if item and norm(item) not in norm(n):
+    for key in sorted(set(s_map) | set(e_map)):
+        label = (e_map.get(key) or s_map.get(key))[0]
+        if item and not (norm(item) in key or key in norm(item)):
             continue
-        a, b = start_m.get(n), end_m.get(n)
+        a, b = (s_map.get(key) or (None, None))[1], (e_map.get(key) or (None, None))[1]
         if a is None or b is None:
             continue
-        used = a + ent.get(n, 0) - b
-        rows.append((used, n, a, ent.get(n, 0), b))
+        e = ent.get(key, 0)
+        rows.append((a + e - b, label, a, e, b))
     if not rows:
-        return "ما لقيتش هاد السلعة فالتاريخ."
+        have = "، ".join(sorted({k for k, _ in s_map.values()} & {k for k, _ in e_map.values()})[:30])
+        return f"ما لقيتش «{item}» فجوج الإنفونتيرات ({start_d:%d/%m} و {end_d:%d/%m}). السلعة اللي عندي: {have}"
     rows.sort(reverse=True)
     head = f"الاستهلاك من {start_d:%d/%m} حتى {end_d:%d/%m} ({n_days} يام):"
     return head + "\n" + "\n".join(
@@ -1007,11 +1073,11 @@ def smart_checks(record, when):
     if invs:
         prev_d, prev = invs[-1]
         days = max(1, (when - prev_d).days)
-        ent = _entries_between(prev_d, when)
+        ent = _entries_between(prev_d, when, list(now) + list(prev))
         # الاستهلاك العادي فالنهار من الإنفونتيرات اللي قبل
         typical = {}
         for (d1, m1), (d2, m2) in zip(invs, invs[1:]):
-            e = _entries_between(d1, d2)
+            e = _entries_between(d1, d2, list(m1))
             nd = max(1, (d2 - d1).days)
             for n in m1:
                 if n in m2:
@@ -1089,13 +1155,24 @@ RULE_TOOL = {
 
 TRANSFER_TOOL = {
     "name": "record_transfer",
-    "description": ("يسجل سلعة تصيفطات لشي محل ديال LM (direction=out) ولا رجعات منو (direction=back). "
-                    "inv_name = السمية بالضبط كيفما فالـ INV. هاد الكميات كتزاد لـ STOCK PHYSIQUE فالإنفونتير الجاي."),
+    "description": ("direction=out: سلعة ديالنا تسلفات لشي محل ديال LM (كتزاد لـ STOCK PHYSIQUE حيت باقة ديالنا). "
+                    "direction=back: المحل رجع لينا السلعة اللي تسلفات. "
+                    "direction=in: سلعة جات لينا من محل آخر (كتحسب كدخول بحال الفورنيسور). "
+                    "inv_name = السمية بالضبط كيفما فالـ INV. date = DD/MM/YYYY إلا ماشي اليوم. "
+                    "ما تسجل والو حتى يأكد المستعمل إلا ما كانش واضح."),
     "input_schema": {"type": "object", "properties": {
         "item": {"type": "string"}, "inv_name": {"type": "string"},
         "qty": {"type": "number"}, "store": {"type": "string"},
-        "direction": {"type": "string", "enum": ["out", "back"]}},
+        "direction": {"type": "string", "enum": ["out", "back", "in"]}, "date": {"type": "string"}},
         "required": ["item", "qty", "direction"]},
+}
+
+MANAGE_TRANSFERS_TOOL = {
+    "name": "manage_transfers",
+    "description": "list: كيعرض الترانسفيرات المسجلين بالهضرة. remove: كيحيد واحد بالرقم (إلا تسجل غلط ولا المستعمل بدل رأيه).",
+    "input_schema": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["list", "remove"]}, "number": {"type": "integer"}},
+        "required": ["action"]},
 }
 
 MIN_TOOL = {
@@ -1112,7 +1189,9 @@ CONSUMPTION_TOOL = {
                     "استعملو ديما لأسئلة «شحال تصرف / نقص / كنستهلكو»، وما تحسبش بيدك."),
     "input_schema": {"type": "object", "properties": {
         "days": {"type": "integer", "description": "شحال من نهار (الافتراضي 7)"},
-        "item": {"type": "string", "description": "سلعة وحدة (اختياري)"}}},
+        "item": {"type": "string", "description": "سلعة وحدة (اختياري)"},
+        "date_from": {"type": "string", "description": "DD/MM/YYYY (اختياري): من هاد الإنفونتير"},
+        "date_to": {"type": "string", "description": "DD/MM/YYYY (اختياري): حتى هاد الإنفونتير"}}},
 }
 
 
@@ -1306,7 +1385,9 @@ CHAT_SYSTEM = (
     "قول ما عنديهاش وقول شنو يصيفط (فيشي INV، Suivi transferts، ولا تصويرة الورقة). "
     "عندك حتى تاريخ الإنفونتيرات اللي فاتو. لأسئلة الاستهلاك استعمل الأداة consumption (ما تحسبش بيدك). "
     "إلا قال ليك تعقل على شي حاجة ولا علمك قاعدة، حفظها بـ manage_rule. "
-    "إلا قال ليك صيفطنا ولا رجعات شي سلعة لشي محل، سجلها بـ record_transfer. "
+    "إلا قال ليك صيفطنا ولا رجعات ولا جات شي سلعة من/لشي محل، سجلها بـ record_transfer (اختار direction مزيان). "
+    "إلا قال ليك ما تسجلش ولا تسجل غلط، حيدو بـ manage_transfers. "
+    "ما تحسبش الأرقام بيدك أبدا: الاستهلاك ديما بـ consumption (مع date_from/date_to إلا عطاك تواريخ). "
     "إلا عطاك الحد الأدنى ديال شي سلعة، استعمل set_minimum. "
     "عندك تحكم كامل فالفيشيات الإكسيل: ملي يطلب منك تبدل شي حاجة (قيمة، سمية، سطر، عمود، فورميل، لون...)، "
     "قرا الفيشي بـ read_excel باش تعرف العناوين، ومن بعد بدل بـ edit_excel. ملي يقول رجع/غلطتي، استعمل undo_excel. "
@@ -1390,10 +1471,12 @@ def run_tool(ch, name, inp):  # noqa: C901
             return fix_inventory_tool(inp)
         if name == "record_transfer":
             return transfer_tool(inp)
+        if name == "manage_transfers":
+            return manage_transfers_tool(inp)
         if name == "set_minimum":
             return min_tool(inp)
         if name == "consumption":
-            return consumption(int(inp.get("days") or 7), inp.get("item"))
+            return consumption(int(inp.get("days") or 7), inp.get("item"), inp.get("date_from"), inp.get("date_to"))
         if name == "delete_data":
             return delete_data(ch, inp.get("what", ""))
         if name == "read_excel":
@@ -2022,5 +2105,5 @@ if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))
 
 
-CHAT_TOOLS = [DELETE_TOOL, RULE_TOOL, LESSON_TOOL, FIX_INVENTORY_TOOL, TRANSFER_TOOL, MIN_TOOL, CONSUMPTION_TOOL,
+CHAT_TOOLS = [DELETE_TOOL, RULE_TOOL, LESSON_TOOL, FIX_INVENTORY_TOOL, TRANSFER_TOOL, MANAGE_TRANSFERS_TOOL, MIN_TOOL, CONSUMPTION_TOOL,
               READ_EXCEL_TOOL, EDIT_EXCEL_TOOL, UNDO_EXCEL_TOOL]
