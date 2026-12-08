@@ -136,6 +136,15 @@ class WhatsAppChat:
     def button(self, body, label, url):
         self.text(f"{body}\n\n{label}:\n{url}")
 
+    def photo(self, data, caption=""):
+        up = requests.post(f"{GRAPH}/{PHONE_NUMBER_ID}/media", headers=wa_headers(),
+                           data={"messaging_product": "whatsapp", "type": img_kind(data)[1]},
+                           files={"file": (img_kind(data)[0], data, img_kind(data)[1])}, timeout=60)
+        up.raise_for_status()
+        requests.post(f"{GRAPH}/{PHONE_NUMBER_ID}/messages", headers=wa_headers(), json={
+            "messaging_product": "whatsapp", **wa_to(self.to), "type": "image",
+            "image": {"id": up.json()["id"], "caption": caption[:1000]}}, timeout=30).raise_for_status()
+
 
 # ---------- واتساب عبر Bird ----------
 _bird_files = {}  # token -> (bytes, filename, expires) : Bird كياخد الفيشيات من رابط عمومي
@@ -184,6 +193,14 @@ class BirdChat:
             self.text(f"❌ ما قدرتش نصيفط {filename}")
         return None
 
+    def photo(self, data, caption=""):
+        tok = base64.urlsafe_b64encode(os.urandom(18)).decode().rstrip("=")
+        name = img_kind(data)[0]
+        _bird_files[tok] = (data, name, datetime.now().timestamp() + 3600)
+        r = bird_send(self.to, {"image": {"url": f"{PUBLIC_URL}/f/{tok}/{name}", "caption": caption[:1000]}})
+        if not r.ok:
+            self.text("❌ ما قدرتش نصيفط التصويرة")
+
     def button(self, body, label, url):
         r = bird_send(self.to, {"interactive": {"type": "cta_url", "body_text": body[:1024],
                                                 "cta_url": {"text": label[:20], "url": url}}})
@@ -222,6 +239,20 @@ def _tg_button(self, body, label, url):
 
 
 TelegramChat.button = _tg_button
+
+
+def img_kind(data):
+    return ("image.jpg", "image/jpeg") if data[:3] == b"\xff\xd8\xff" else ("image.png", "image/png")
+
+
+def _tg_photo(self, data, caption=""):
+    r = requests.post(f"{TG_API}/sendPhoto", data={"chat_id": self.chat_id, "caption": caption[:1000]},
+                      files={"photo": (*img_kind(data)[:1], data, img_kind(data)[1])}, timeout=60)
+    log_event(f"send photo {r.status_code} {'' if r.ok else r.text[:150]}")
+    r.raise_for_status()
+
+
+TelegramChat.photo = _tg_photo
 
 
 def _tg_typing(self):
@@ -1216,6 +1247,57 @@ LESSON_TOOL = {
         "number": {"type": "integer"}}, "required": ["action"]},
 }
 
+IMAGE_TOOL = {
+    "name": "make_image",
+    "description": ("كتصاوب تصويرة جديدة (رسم، صورة، لوغو، بوسطر، فكرة ديال طبق...) ملي المستعمل يطلبها، وكتصيفطها ليه. "
+                    "prompt بالإنجليزية ومفصل (الموضوع، الستيل، الألوان، الضو). "
+                    "ما تصاوبش: أشخاص حقيقيين معروفين، شخصيات محمية (Disney، Marvel...)، لوغوات ديال ماركات، "
+                    "ولا محتوى جنسي ولا عنيف — قول ليه ما نقدرش واقترح حاجة أخرى."),
+    "input_schema": {"type": "object", "properties": {
+        "prompt": {"type": "string", "description": "وصف التصويرة بالإنجليزية، مفصل"},
+        "shape": {"type": "string", "enum": ["square", "portrait", "landscape"]},
+        "caption": {"type": "string", "description": "كلمة قصيرة تحت التصويرة بلغة المستعمل"}},
+        "required": ["prompt"]},
+}
+
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
+_SHAPES = {"square": (1024, 1024), "portrait": (1024, 1536), "landscape": (1536, 1024)}
+
+
+def gen_image(prompt, shape="square"):
+    """OPENAI_API_KEY إلا كان (جودة عالية)، ولا Pollinations (فابور، بلا key)."""
+    w, h = _SHAPES.get(shape, _SHAPES["square"])
+    if OPENAI_API_KEY:
+        r = requests.post("https://api.openai.com/v1/images/generations",
+                          headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
+                          json={"model": os.environ.get("IMAGE_MODEL", "gpt-image-1"), "prompt": prompt,
+                                "size": f"{w}x{h}", "n": 1}, timeout=180)
+        r.raise_for_status()
+        return base64.b64decode(r.json()["data"][0]["b64_json"])
+    from urllib.parse import quote
+    r = requests.get(f"https://image.pollinations.ai/prompt/{quote(prompt[:1500])}", params={
+        "width": w, "height": h, "nologo": "true", "safe": "true",
+        "seed": int.from_bytes(os.urandom(3), "big")}, timeout=180)
+    r.raise_for_status()
+    if not r.headers.get("Content-Type", "").startswith("image/"):
+        raise RuntimeError("الخدمة ديال التصاور ما جاوباتش بتصويرة")
+    return r.content
+
+
+def image_tool(ch, inp):
+    try:
+        requests.post(f"{TG_API}/sendChatAction", json={"chat_id": getattr(ch, "chat_id", 0),
+                                                       "action": "upload_photo"}, timeout=5)
+    except Exception:  # noqa: BLE001
+        pass
+    data = gen_image(inp["prompt"], inp.get("shape", "square"))
+    if not hasattr(ch, "photo"):
+        return "هاد القناة ما كتصيفطش التصاور"
+    ch.photo(data, inp.get("caption", ""))
+    log_event(f"image sent {len(data)}b")
+    return "✅ التصويرة تصيفطات للمستعمل (ما تعاودش تصيفطها، غير قول جملة قصيرة)."
+
+
 FIX_INVENTORY_TOOL = {
     "name": "fix_inventory",
     "description": ("كيصلح رقم غالط فإنفونتير محفوظ فالتاريخ (باش الاستهلاك والمقارنات يبقاو صحاح). "
@@ -1471,6 +1553,7 @@ CHAT_SYSTEM = (
     "قول ما عنديهاش وقول شنو يصيفط (فيشي INV، Suivi transferts، ولا تصويرة الورقة). "
     "عندك حتى تاريخ الإنفونتيرات اللي فاتو. لأسئلة الاستهلاك استعمل الأداة consumption (ما تحسبش بيدك). "
     "إلا قال ليك تعقل على شي حاجة ولا علمك قاعدة، حفظها بـ manage_rule. "
+    "إلا طلب منك تصويرة ولا رسم ديال شي حاجة، صاوبها بـ make_image. "
     "إلا قال ليك صيفطنا ولا رجعات ولا جات شي سلعة من/لشي محل، سجلها بـ record_transfer (اختار direction مزيان). "
     "إلا قال ليك ما تسجلش ولا تسجل غلط، حيدو بـ manage_transfers. "
     "ما تحسبش الأرقام بيدك أبدا: الاستهلاك ديما بـ consumption (مع date_from/date_to إلا عطاك تواريخ). "
@@ -1551,6 +1634,8 @@ def run_tool(ch, name, inp):  # noqa: C901
     try:
         if name == "manage_rule":
             return rule_tool(inp)
+        if name == "make_image":
+            return image_tool(ch, inp)
         if name == "learn_lesson":
             return lesson_tool(inp)
         if name == "fix_inventory":
@@ -2134,7 +2219,8 @@ def bird_file(tok, name):
     item = _bird_files.get(tok)
     if not item or item[2] < datetime.now().timestamp():
         return "not found", 404
-    return item[0], 200, {"Content-Type": "application/octet-stream",
+    import mimetypes
+    return item[0], 200, {"Content-Type": mimetypes.guess_type(item[1])[0] or "application/octet-stream",
                           "Content-Disposition": f'attachment; filename="{item[1]}"'}
 
 
@@ -2366,4 +2452,4 @@ if __name__ == "__main__":
 
 
 CHAT_TOOLS = [DELETE_TOOL, RULE_TOOL, LESSON_TOOL, FIX_INVENTORY_TOOL, TRANSFER_TOOL, MANAGE_TRANSFERS_TOOL, MIN_TOOL, CONSUMPTION_TOOL,
-              READ_EXCEL_TOOL, EDIT_EXCEL_TOOL, UNDO_EXCEL_TOOL]
+              READ_EXCEL_TOOL, EDIT_EXCEL_TOOL, UNDO_EXCEL_TOOL, IMAGE_TOOL]
