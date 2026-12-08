@@ -1640,12 +1640,31 @@ def telegram_incoming():
     return "ok", 200
 
 
+ADMIN_KEY = os.environ.get("ADMIN_KEY", "")
+
+
+def admin_only(fn):
+    """صفحات التشخيص مسدودين: خاص ?key=ADMIN_KEY."""
+    import functools
+    import hmac
+
+    @functools.wraps(fn)
+    def wrapper(*a, **k):
+        given = request.args.get("key", "")
+        if not ADMIN_KEY or not hmac.compare_digest(given, ADMIN_KEY):
+            return "🔒 مسدود" + ("" if ADMIN_KEY else " (زيد ADMIN_KEY فـ Render)"), 403
+        return fn(*a, **k)
+    return wrapper
+
+
 @app.get("/telegram/setup")
+@admin_only
 def telegram_setup():
     return tg_set_webhook()
 
 
 @app.get("/telegram/status")
+@admin_only
 def telegram_status():
     info = tg_webhook_info()
     info["expected_url"] = f"{PUBLIC_URL}/telegram"
@@ -1690,6 +1709,7 @@ WABA_ID = os.environ.get("WABA_ID", "1760868365372997")
 
 
 @app.get("/wa/setup")
+@admin_only
 def wa_setup():
     """كيربط الحساب ديال WhatsApp (WABA) مع الـ App باش Meta يصيفط الميساجات للـ webhook."""
     waba = request.args.get("waba", WABA_ID)
@@ -1708,6 +1728,7 @@ def wa_setup():
 
 
 @app.get("/wa/route")
+@admin_only
 def wa_route():
     """كيشوف واش الميساجات ديال الرقم مصيفطين لشي رابط آخر (override)، وكيرجعهم للـ webhook ديالنا."""
     waba = request.args.get("waba", WABA_ID)
