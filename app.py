@@ -761,6 +761,30 @@ def process_inventory(img_bytes, mime, store_names=()):
                     ec.value = e
     ecarts.sort(key=lambda x: x[1])
 
+    # الخانات اللي فيها شك: صفرا + تعليق، باش يصححهم المستعمل من بعد
+    from openpyxl.comments import Comment
+    from openpyxl.styles import PatternFill
+    yellow = PatternFill("solid", fgColor="FFFF00")
+    doubt = {}
+    for n, why in (photo.get("check") or {}).items():
+        doubt[n] = why
+    for n in photo.get("unclear") or []:
+        doubt.setdefault(n, "الرقم ما بانش مزيان فالورقة")
+    for n in still_missing:
+        doubt.setdefault(n, "ما لقيتش هاد السطر فالورقة، خليتو خاوي")
+    marked = []
+    for n, why in doubt.items():
+        r = row_of.get(n) or row_of.get(match_name(n, list(row_of)) or "")
+        if not r:
+            continue
+        c = ws.cell(r, lay["physique"])
+        c.fill = yellow
+        try:
+            c.comment = Comment(f"⚠️ {why}", "LM DARB bot")
+        except Exception:  # noqa: BLE001
+            pass
+        marked.append(n)
+
     # التاريخ: من الورقة، ولا اليوم
     when = parse_date(photo.get("date")) or datetime.now()
     date_cell = find_date_cell(ws, lay["header_row"])
@@ -796,6 +820,8 @@ def process_inventory(img_bytes, mime, store_names=()):
                   + (f"، المرة اللي فاتت {fmt(prev[n])}" if prev.get(n) is not None else "") + f" ({why})"
                   for n, why in photo["check"].items() if n in row_of]
         lines.append("إلا شي واحد غالط، قولها ليا (مثلا «POLLO راه 79») ونصلحو ونتعلم.")
+    if marked:
+        lines.append(f"\n🟨 لونت بالصفر {len(marked)} خانة فيها شك فالفيشي، راجعهم وصححهم: " + "، ".join(marked[:30]))
     if still_missing:
         lines.append("\n⬜ ما لقيتهمش فالورقة (خليتهم خاويين، إلا كان عندهم رقم قولو ليا): "
                      + "، ".join(still_missing[:40]))
