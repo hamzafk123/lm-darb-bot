@@ -183,13 +183,25 @@ def bird_media(message_id, media_id):
     return r.content, r.headers.get("Content-Type", "").split(";")[0]
 
 
+def bird_read(mid):
+    """الصح الزرق + «كيكتب...» دغيا (ما كيتخلصش)."""
+    if not mid:
+        return
+    try:
+        requests.post(f"{BIRD_API}/whatsapp/messages/{mid}/read", headers=bird_headers(),
+                      json={"typing_indicator": True}, timeout=10)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class BirdChat:
-    def __init__(self, to):
+    def __init__(self, to, mid=""):
         self.to = to
+        self.mid = mid
         self.key = f"wa{str(to).lstrip('+')}"
 
     def typing(self):
-        pass
+        bird_read(self.mid)
 
     def text(self, body):
         for i in range(0, len(body), 4000):
@@ -2341,8 +2353,9 @@ def bird_incoming():
     else:
         msg["type"] = "other"
     to = phone or msg["_bsuid"]
+    threading.Thread(target=bird_read, args=(mid,), daemon=True).start()
     threading.Thread(target=handle_message, args=(msg,), daemon=True,
-                     kwargs={"chat_cls": lambda _s: BirdChat(to),
+                     kwargs={"chat_cls": lambda _s: BirdChat(to, mid),
                              "dl": lambda media_id: bird_media(mid, media_id)}).start()
     return "ok", 200
 
