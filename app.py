@@ -175,8 +175,13 @@ def bird_send(to, content):
 
 
 def bird_media(message_id, media_id):
-    r = requests.get(f"{BIRD_API}/whatsapp/messages/{message_id}/media/{media_id}",
-                     headers=bird_headers(), allow_redirects=False, timeout=30)
+    import time
+    for attempt in range(6):  # الملف كيتعطل شوية باش يتخزن فـ Bird: 404 فالأول
+        r = requests.get(f"{BIRD_API}/whatsapp/messages/{message_id}/media/{media_id}",
+                         headers=bird_headers(), allow_redirects=False, timeout=30)
+        if r.status_code != 404 or attempt == 5:
+            break
+        time.sleep(2 + attempt)
     if r.status_code in (301, 302, 303, 307, 308):  # رابط موقّع: ما نصيفطوش الـ token معاه
         r = requests.get(r.headers["Location"], timeout=60)
     r.raise_for_status()
@@ -2366,7 +2371,11 @@ def bird_file(tok, name):
     if not item or item[2] < datetime.now().timestamp():
         return "not found", 404
     import mimetypes
-    return item[0], 200, {"Content-Type": mimetypes.guess_type(item[1])[0] or "application/octet-stream",
+    ext_types = {".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                 ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12", ".pdf": "application/pdf",
+                 ".jpg": "image/jpeg", ".png": "image/png"}
+    ctype = ext_types.get(os.path.splitext(item[1])[1].lower()) or mimetypes.guess_type(item[1])[0]
+    return item[0], 200, {"Content-Type": ctype or "application/octet-stream",
                           "Content-Disposition": f'attachment; filename="{item[1]}"'}
 
 
