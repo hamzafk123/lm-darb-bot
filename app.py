@@ -596,6 +596,20 @@ def read_count_photo(img_bytes, mime, product_names, prev=None):
     ])
 
 
+def recheck_rows(img_bytes, mime, names):
+    """قراية مركزة على سطور معينة اللي طاحو فالقراية الأولى."""
+    prompt = ("هادي ورقة الإنفونتير مكتوبة باليد. فالقراية الأولى طاحو هاد السطور. "
+              "قلب على كل واحد فيهم فالتصويرة سطر بسطر (السمية مطبوعة على اليسار، الرقم مكتوب باليد حداها)، "
+              "وقرا الرقم المكتوب، حتى إلا كان صغير ولا خفيف. إلا كانت الخانة خاوية ولا فيها خط، حط 0. "
+              "إلا ما لقيتيش السطر أصلا، ما تحطوش.\n"
+              + "\n".join(f"- {n}" for n in names)
+              + '\nجاوب غير بـ JSON: {"counts": {"<السمية بالضبط>": <رقم>}}') + rules_block()
+    return ask_json([
+        {"type": "image", "source": {"type": "base64", "media_type": mime or "image/jpeg",
+                                     "data": base64.b64encode(img_bytes).decode()}},
+        {"type": "text", "text": prompt}], max_tokens=2000)
+
+
 def read_transfers(product_names, store_names=()):
     if not os.path.exists(TRANSFERS_PATH):
         return []
@@ -694,6 +708,19 @@ def process_inventory(img_bytes, mime, store_names=()):
         pass
     photo = read_count_photo(img_bytes, mime, names, prev)
     counts = {k: to_num(v) or 0 for k, v in photo.get("counts", {}).items() if k in row_of}
+    # قراية ثانية للسطور اللي طاحو (بحال PAPILLON = 7 اللي ما تقراش)
+    missing = [n for n in names if n not in counts]
+    if missing:
+        try:
+            again = recheck_rows(img_bytes, mime, missing[:60])
+            for k, v in (again.get("counts") or {}).items():
+                if k in row_of and k not in counts and to_num(v) is not None:
+                    counts[k] = to_num(v)
+                    if to_num(v):
+                        photo.setdefault("check", {})[k] = "قريتها فالمرة الثانية، تأكد منها"
+        except Exception:  # noqa: BLE001
+            app.logger.exception("recheck_rows")
+    still_missing = [n for n in names if n not in counts]
 
     # الترانسفيرات: الجمع كيتدار هنا فالكود
     added = {}
@@ -769,6 +796,9 @@ def process_inventory(img_bytes, mime, store_names=()):
                   + (f"، المرة اللي فاتت {fmt(prev[n])}" if prev.get(n) is not None else "") + f" ({why})"
                   for n, why in photo["check"].items() if n in row_of]
         lines.append("إلا شي واحد غالط، قولها ليا (مثلا «POLLO راه 79») ونصلحو ونتعلم.")
+    if still_missing:
+        lines.append("\n⬜ ما لقيتهمش فالورقة (خليتهم خاويين، إلا كان عندهم رقم قولو ليا): "
+                     + "، ".join(still_missing[:40]))
     if photo.get("unclear"):
         lines.append("\n❓ أرقام ما بانوش (درت 0): " + "، ".join(photo["unclear"]))
     if photo.get("unmatched"):
