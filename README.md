@@ -24,6 +24,7 @@
 | المتغير | منين تجيبو |
 |---|---|
 | `ANTHROPIC_API_KEY` | console.anthropic.com ← API Keys |
+| `NVIDIA_API_KEY` | build.nvidia.com ← Get API Key. إلا زدتيه، الهضرة العادية كيجاوب عليها **Nemotron 3 Ultra** (أرخص)، والصور والـ PDF كيبقاو بـ Claude. باش ترجع لـ Claude: `CHAT_ENGINE=claude` |
 | `TELEGRAM_TOKEN` | @BotFather فتيليغرام |
 | `ALLOWED_TELEGRAM_IDS` | الـ ID اللي كيعطيك البوت ملي تكتب `/start` |
 | `WHATSAPP_TOKEN` | Meta ← WhatsApp ← API Setup (ديرو permanent token من System User) |

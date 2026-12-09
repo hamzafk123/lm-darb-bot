@@ -34,6 +34,12 @@ VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")  # قراية الصور والـ PDF (دقة)
 CHAT_MODEL = os.environ.get("CHAT_MODEL", "claude-haiku-5-5")       # الهضرة (سرعة)
+# Nemotron (NVIDIA): إلا كان NVIDIA_API_KEY، الهضرة العادية كيجاوب عليها Nemotron، والصور والـ PDF كيبقاو بـ Claude.
+# CHAT_ENGINE=claude كيرجّع الهضرة لـ Claude بلا ما تمسح الـ key.
+NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
+NEMOTRON_MODEL = os.environ.get("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
+NVIDIA_URL = os.environ.get("NVIDIA_URL", "https://integrate.api.nvidia.com/v1/chat/completions")
+CHAT_ENGINE = os.environ.get("CHAT_ENGINE", "nemotron" if NVIDIA_API_KEY else "claude").strip().lower()
 GRAPH_VERSION = os.environ.get("GRAPH_VERSION", "v21.0")
 # Bird (واتساب بلا Meta Developer): BIRD_API_KEY (bk_eu1_...) و BIRD_FROM (النمرة اللي مكونيكطية فـ Bird، بحال +2126...)
 BIRD_API_KEY = os.environ.get("BIRD_API_KEY", "").strip()
@@ -1976,6 +1982,18 @@ def _on_chat(ch, text):
     lang = chat_lang(ch.key)
     if lang != "darija":
         system.append({"type": "text", "text": lang_instruction(lang)})
+    if CHAT_ENGINE == "nemotron" and NVIDIA_API_KEY and lang != "wolof":
+        try:
+            reply = nemotron_chat(ch, messages, "\n\n".join(b["text"] for b in system))
+        except Exception:  # noqa: BLE001  إلا طاح Nemotron، Claude كيكمّل بلاصتو
+            app.logger.exception("nemotron")
+            reply = None
+        if reply is not None:
+            if ch.key in _history:
+                remember(ch.key, "assistant", reply)
+            getattr(ch, "native_text", ch.text)(reply)
+            voice_reply(ch, reply)
+            return
     for _ in range(8):
         msg = claude.messages.create(
             model=CLAUDE_MODEL if lang == "wolof" else CHAT_MODEL, max_tokens=3000, tools=CHAT_TOOLS, messages=messages, system=system)
@@ -1990,6 +2008,51 @@ def _on_chat(ch, text):
         remember(ch.key, "assistant", reply)
     getattr(ch, "native_text", ch.text)(reply)
     voice_reply(ch, reply)
+
+
+def _oa_tools():
+    """كيحوّل الأدوات ديال Claude لصيغة OpenAI اللي كيفهمها Nemotron."""
+    return [{"type": "function", "function": {"name": t["name"], "description": t.get("description", ""),
+                                              "parameters": t.get("input_schema", {"type": "object", "properties": {}})}}
+            for t in (CHAT_TOOLS or []) if "input_schema" in t]
+
+
+def _tool_text(out):
+    if isinstance(out, str):
+        return out
+    if isinstance(out, list):  # بلوكات ديال Claude
+        return "\n".join(b.get("text", "") for b in out if isinstance(b, dict)) or "✅"
+    return json.dumps(out, ensure_ascii=False, default=str)
+
+
+def nemotron_chat(ch, messages, system_text):
+    """نفس الهضرة ديال Claude ولكن بـ Nemotron (OpenAI-compatible)، مع نفس الأدوات."""
+    msgs = [{"role": "system", "content": system_text}]
+    for m in messages:
+        c = m["content"]
+        msgs.append({"role": m["role"], "content": c if isinstance(c, str) else _tool_text(c)})
+    tools = _oa_tools()
+    for _ in range(8):
+        r = requests.post(NVIDIA_URL, timeout=110, headers={"Authorization": f"Bearer {NVIDIA_API_KEY}"}, json={
+            "model": NEMOTRON_MODEL, "messages": msgs, "tools": tools, "tool_choice": "auto",
+            "max_tokens": 3000, "temperature": 0.6, "top_p": 0.95,
+            "chat_template_kwargs": {"enable_thinking": False}})
+        r.raise_for_status()
+        m = r.json()["choices"][0]["message"]
+        calls = m.get("tool_calls") or []
+        if not calls:
+            text = re.sub(r"<think>[\s\S]*?</think>", "", m.get("content") or "").strip()
+            return text or "✅"
+        msgs.append({"role": "assistant", "content": m.get("content") or "", "tool_calls": calls})
+        for c in calls:
+            try:
+                args = json.loads(c["function"].get("arguments") or "{}")
+            except ValueError:
+                args = {}
+            ch.typing()
+            msgs.append({"role": "tool", "tool_call_id": c["id"],
+                         "content": _tool_text(run_tool(ch, c["function"]["name"], args))})
+    return "✅"
 
 
 def date_from_name(fname):
