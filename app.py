@@ -354,15 +354,6 @@ def tg_write_state(chat_id, state):
 _stores = {}  # key -> {name: phone}
 
 
-def norm_phone(p):
-    d = re.sub(r"\D", "", str(p))
-    if d.startswith("00"):
-        d = d[2:]
-    if d.startswith("0") and len(d) == 10:
-        d = "212" + d[1:]
-    return d
-
-
 def get_stores(ch):
     if db.enabled():  # المحلات مشتركين بين تيليغرام وواتساب
         if "db" not in _stores:
@@ -1331,7 +1322,7 @@ def smart_checks(record, when):
 
 
 def smart_context():
-    parts = []
+    parts = [f"=== رابط الداشبورد (عطيه للمستعمل غير إلا طلبو) ===\n{dash_link()}"]
     mins = kv("minimums", {}) or {}
     if mins:
         parts.append("=== الحد الأدنى ===\n" + "\n".join(f"{n}: {fmt(m)}" for n, m in mins.items()))
@@ -1664,6 +1655,11 @@ CHAT_SYSTEM = (
     "عندك حتى تاريخ الإنفونتيرات اللي فاتو. لأسئلة الاستهلاك استعمل الأداة consumption (ما تحسبش بيدك). "
     "إلا قال ليك تعقل على شي حاجة ولا علمك قاعدة، حفظها بـ manage_rule. "
     "إلا طلب منك تصويرة ولا رسم ديال شي حاجة، صاوبها بـ make_image. "
+    "إلا سولك شنو يطلب ولا بغا كوموند، استعمل purchase_order. "
+    "إلا قال طاحت/خسرات/تحرقات شي سلعة، سجلها بـ record_loss. "
+    "لأسئلة الفلوس (شحال كيسوى الستوك، شحال كنصرفو) استعمل stock_value؛ وإلا عطاك ثمن، سجلو بـ set_price. "
+    "لتقرير الصباح والتذكير (يبغي يتشترك، يبدل الساعة، ولا يشوف التقرير دابا) استعمل morning_report. "
+    "إلا طلب الداشبورد، عطيه الرابط اللي فالداتا تحت. "
     "إلا قال ليك صيفطنا ولا رجعات ولا جات شي سلعة من/لشي محل، سجلها بـ record_transfer (اختار direction مزيان). "
     "إلا قال ليك ما تسجلش ولا تسجل غلط، حيدو بـ manage_transfers. "
     "ما تحسبش الأرقام بيدك أبدا: الاستهلاك ديما بـ consumption (مع date_from/date_to إلا عطاك تواريخ). "
@@ -1744,6 +1740,14 @@ def run_tool(ch, name, inp):  # noqa: C901
     try:
         if name == "manage_rule":
             return rule_tool(inp)
+        if name == "stock_value":
+            return value_tool(inp)
+        if name == "record_loss":
+            return loss_tool(inp)
+        if name == "purchase_order":
+            return order_tool(ch, inp)
+        if name == "morning_report":
+            return report_tool(ch, inp)
         if name == "make_image":
             return image_tool(ch, inp)
         if name == "learn_lesson":
@@ -1837,6 +1841,7 @@ def _on_chat(ch, text):
     if ch.key in _history:
         remember(ch.key, "assistant", reply)
     getattr(ch, "native_text", ch.text)(reply)
+    voice_reply(ch, reply)
 
 
 def date_from_name(fname):
@@ -1973,7 +1978,8 @@ def on_xlsx(ch, data, fname):
 
 
 # ---------- السلعة اللي دخلات (PDF: bon de livraison / facture) ----------
-ENTREES_COLS = ["Date", "Fournisseur", "N° document", "Article", "Quantité", "Unité", "Article INV", "Fichier"]
+ENTREES_COLS = ["Date", "Fournisseur", "N° document", "Article", "Quantité", "Unité", "Article INV", "Fichier",
+                "Prix unitaire"]
 
 
 def load_entrees():
@@ -1994,7 +2000,7 @@ def entrees_xlsx(rows):
         c.font = Font(bold=True)
     for r in rows:
         ws.append([r.get(k) for k in ENTREES_COLS])
-    for col, w in zip("ABCDEFGH", (12, 22, 16, 30, 10, 8, 22, 26)):
+    for col, w in zip("ABCDEFGHI", (12, 22, 16, 30, 10, 8, 22, 26, 12)):
         ws.column_dimensions[col].width = w
     ws.freeze_panes = "A2"
     out = io.BytesIO()
@@ -2010,7 +2016,8 @@ def read_pdf_entrees(data, product_names):
            + "\n".join(f"- {n}" for n in product_names) + "\n" if product_names else "")
         + "إلا كان فيه بزاف ديال الوثائق، رجعهم كاملين. جاوب غير بـ JSON:\n"
         '{"docs": [{"supplier": "...", "date": "DD/MM/YYYY", "number": "...", '
-        '"lines": [{"item": "...", "qty": <رقم>, "unit": "...", "inv_name": "<ولا null>"}]}]}'
+        '"lines": [{"item": "...", "qty": <رقم>, "unit": "...", "price": <ثمن الوحدة HT بالدرهم ولا null>, '
+        '"inv_name": "<ولا null>"}]}]}'
     ) + rules_block()
     return ask_json([
         {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
@@ -2043,7 +2050,8 @@ def on_pdf(ch, data, fname):
             q = to_num(ln.get("qty"))
             rows.append({"Date": d.get("date"), "Fournisseur": d.get("supplier"), "N° document": d.get("number"),
                          "Article": ln.get("item"), "Quantité": q, "Unité": ln.get("unit"),
-                         "Article INV": ln.get("inv_name"), "Fichier": fname})
+                         "Article INV": ln.get("inv_name"), "Fichier": fname,
+                         "Prix unitaire": to_num(ln.get("price"))})
             added += 1
             lines.append(f"- {ln.get('item')}: {fmt(q) if q is not None else '?'} {ln.get('unit') or ''}"
                          + (f" → {ln['inv_name']}" if ln.get("inv_name") else ""))
@@ -2212,6 +2220,7 @@ def on_voice(ch, data, filename="voice.ogg"):
         ch.text("🎤 ما سمعت والو، عاود 3afak.")
         return
     getattr(ch, "native_text", ch.text)(f"🎤 {text}")
+    ch.wants_voice = True
     on_chat(ch, text)
 
 
@@ -2627,6 +2636,525 @@ def _auto_webhook():
         app.logger.exception("telegram auto webhook")
 
 
+# =====================================================================
+# ---------- الزيادات: تقرير الصباح، التذكير، بون كوموند، القيمة، الخسارة، داشبورد، الصوت ----------
+# =====================================================================
+import math
+from zoneinfo import ZoneInfo
+
+TZ = ZoneInfo(os.environ.get("TZ_NAME", "Africa/Casablanca"))
+
+
+def now_local():
+    return datetime.now(TZ).replace(tzinfo=None)
+
+
+def last_inventory():
+    invs = _inventories()
+    return invs[-1] if invs else (None, {})
+
+
+def daily_usage(max_days=21):
+    """المعدل ديال الاستهلاك فالنهار لكل سلعة، من الإنفونتيرات ديال آخر max_days."""
+    invs = _inventories()
+    if len(invs) < 2:
+        return {}
+    limit = invs[-1][0].toordinal() - max_days
+    invs = [x for x in invs if x[0].toordinal() >= limit] or invs[-2:]
+    tot, days = {}, {}
+    for (d1, m1), (d2, m2) in zip(invs, invs[1:]):
+        e = _entries_between(d1, d2, list(m1))
+        nd = max(1, (d2 - d1).days)
+        for n in m1:
+            if n in m2:
+                u = m1[n] + e.get(n, 0) - m2[n]
+                if u >= 0:
+                    tot[n] = tot.get(n, 0) + u
+                    days[n] = days.get(n, 0) + nd
+    return {n: tot[n] / days[n] for n in tot if days.get(n)}
+
+
+# ---------- الأثمنة والقيمة ----------
+def prices():
+    """الثمن ديال الوحدة لكل سلعة: اللي عطاه المستعمل، ولا آخر ثمن فالفاكتورات."""
+    out = {}
+    try:
+        for r in load_entrees():
+            p, n = to_num(r.get("Prix unitaire")), r.get("Article INV")
+            if p and n:
+                out[n] = p
+    except Exception:  # noqa: BLE001
+        pass
+    out.update({k: v for k, v in (kv("prices", {}) or {}).items() if v})
+    return out
+
+
+def last_supplier():
+    out = {}
+    try:
+        for r in load_entrees():
+            if r.get("Article INV") and r.get("Fournisseur"):
+                out[r["Article INV"]] = r["Fournisseur"]
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def price_for(name, pr):
+    return pr.get(name) or pr.get(match_name(name, list(pr)) or "")
+
+
+def value_tool(inp):
+    action = inp.get("action", "value")
+    if action == "set_price":
+        item, p = inp.get("item"), to_num(inp.get("price"))
+        if not item:
+            return "خاص السلعة."
+        pr = dict(kv("prices", {}) or {})
+        if p is None:
+            pr.pop(item, None)
+            kv_put("prices", pr)
+            return f"تحيد الثمن ديال {item}."
+        pr[item] = p
+        kv_put("prices", pr)
+        return f"الثمن ديال {item} ولا {fmt(p)} درهم للوحدة."
+    if action == "list_prices":
+        pr = prices()
+        return "\n".join(f"- {n}: {fmt(p)} DH" for n, p in sorted(pr.items())) or "ما عندي حتى ثمن. صيفط فاكتورات PDF ولا قول ليا الثمن."
+    d, stock = last_inventory()
+    if not stock:
+        return "ما عندي حتى إنفونتير محفوظ."
+    pr = prices()
+    total, rows, missing = 0, [], []
+    for n, q in stock.items():
+        p = price_for(n, pr)
+        if p is None:
+            missing.append(n)
+            continue
+        v = q * p
+        total += v
+        rows.append((v, n, q, p))
+    rows.sort(reverse=True)
+    out = [f"💰 القيمة ديال الستوك ({d:%d/%m}): ≈ {fmt(round(total))} DH"]
+    out += [f"- {n}: {fmt(q)} × {fmt(p)} = {fmt(round(v))} DH" for v, n, q, p in rows[:15]]
+    use = daily_usage()
+    cost = sum(u * (price_for(n, pr) or 0) for n, u in use.items())
+    if cost:
+        out.append(f"\n📉 الاستهلاك ≈ {fmt(round(cost))} DH فالنهار (≈ {fmt(round(cost * 7))} DH فالسيمانة)")
+    if missing:
+        out.append(f"\n❔ ما عنديش الثمن ديال {len(missing)} سلعة: " + "، ".join(missing[:12])
+                   + (" ..." if len(missing) > 12 else "") + " (صيفط الفاكتورات ولا قول ليا الثمن)")
+    out.append("⚠️ تقريبي: الوحدة ديال الفاكتورة ممكن تختالف على الوحدة ديال الإنفونتير.")
+    return "\n".join(out)
+
+
+VALUE_TOOL = {
+    "name": "stock_value",
+    "description": ("القيمة ديال الستوك بالدرهم والاستهلاك بالفلوس (action=value)، "
+                    "ولا تسجيل ثمن الوحدة ديال شي سلعة (set_price، بلا price باش تحيدو)، ولا لائحة الأثمنة (list_prices). "
+                    "الأثمنة كتجي أوتوماتيكيا من الفاكتورات PDF."),
+    "input_schema": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["value", "set_price", "list_prices"]},
+        "item": {"type": "string", "description": "السمية كيفما فالإنفونتير"},
+        "price": {"type": "number", "description": "الثمن ديال الوحدة بالدرهم"}}},
+}
+
+
+# ---------- الخسارة (Perte) ----------
+def losses():
+    return list(kv("losses", []) or [])
+
+
+def losses_between(start, end):
+    tot = {}
+    for l in losses():
+        d = _d(l.get("date"))
+        if d and start < d <= end:
+            tot[l["item"]] = tot.get(l["item"], 0) + (to_num(l.get("qty")) or 0)
+    return tot
+
+
+def loss_tool(inp):
+    action = inp.get("action", "add")
+    ls = losses()
+    if action == "add":
+        q = to_num(inp.get("qty"))
+        if not inp.get("item") or q is None:
+            return "خاص السلعة والكمية."
+        _, stock = last_inventory()
+        name = match_name(inp["item"], list(stock)) or inp["item"]
+        ls.append({"date": inp.get("date") or f"{now_local():%d/%m/%Y}", "item": name, "qty": q,
+                   "reason": inp.get("reason") or ""})
+        kv_put("losses", ls[-1000:])
+        p = price_for(name, prices())
+        return f"✅ تسجلات الخسارة: {name} × {fmt(q)}" + (f" (≈ {fmt(round(q * p))} DH)" if p else "")
+    if action == "remove":
+        i = (inp.get("number") or 0) - 1
+        if not 0 <= i < len(ls):
+            return "رقم غالط."
+        x = ls.pop(i)
+        kv_put("losses", ls)
+        return f"تحيدات: {x['item']} × {fmt(x['qty'])} ({x['date']})"
+    days = inp.get("days") or 30
+    since = now_local().toordinal() - days
+    pr = prices()
+    rows = [(i, l) for i, l in enumerate(ls, 1) if (_d(l.get("date")) or now_local()).toordinal() >= since]
+    if not rows:
+        return f"ما كاينة حتى خسارة مسجلة فآخر {days} يوم."
+    total, by = 0, {}
+    for _, l in rows:
+        q = to_num(l["qty"]) or 0
+        by[l["item"]] = by.get(l["item"], 0) + q
+        total += q * (price_for(l["item"], pr) or 0)
+    out = [f"🗑️ الخسارة فآخر {days} يوم:"]
+    out += [f"{i}. {l['date']} | {l['item']} × {fmt(l['qty'])}" + (f" ({l['reason']})" if l.get("reason") else "")
+            for i, l in rows[-40:]]
+    out.append("\nالمجموع: " + "، ".join(f"{n}: {fmt(q)}" for n, q in sorted(by.items(), key=lambda x: -x[1])))
+    if total:
+        out.append(f"💸 ≈ {fmt(round(total))} DH")
+    return "\n".join(out)
+
+
+LOSS_TOOL = {
+    "name": "record_loss",
+    "description": ("الخسارة (perte): سلعة طاحت، خسرات، تحرقات، فاتها التاريخ... "
+                    "add باش تسجل (item, qty, reason)، list باش تعرض (days)، remove بالرقم."),
+    "input_schema": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["add", "list", "remove"]},
+        "item": {"type": "string"}, "qty": {"type": "number"},
+        "reason": {"type": "string", "description": "علاش (طاح، خسر، تحرق، périmé...)"},
+        "date": {"type": "string", "description": "DD/MM/YYYY (الافتراضي اليوم)"},
+        "days": {"type": "integer"}, "number": {"type": "integer"}}, "required": ["action"]},
+}
+
+
+# ---------- بون كوموند ----------
+def build_order(days_cover=3, supplier=None):
+    d, stock = last_inventory()
+    if not stock:
+        return None, "ما عندي حتى إنفونتير محفوظ باش نحسب الكوموند."
+    use = daily_usage()
+    mins = kv("minimums", {}) or {}
+    sup = last_supplier()
+    pr = prices()
+    age = max(0, (now_local() - d).days)
+    lines = []
+    for n, q in stock.items():
+        u = use.get(n, 0)
+        left = q - u * age  # التقدير ديال دابا
+        target = max(mins.get(n, 0), u * (days_cover + 1))
+        need = target - left
+        if need > 0 and (u > 0 or n in mins):
+            s = sup.get(n) or "Sans fournisseur"
+            if supplier and norm(supplier) not in norm(s):
+                continue
+            lines.append({"supplier": s, "item": n, "stock": q, "per_day": round(u, 1),
+                          "qty": math.ceil(need), "price": price_for(n, pr)})
+    if not lines:
+        return None, f"✅ ما خاصك تطلب والو باش تكفيك {days_cover} يام (على حساب الإنفونتير ديال {d:%d/%m})."
+    lines.sort(key=lambda x: (x["supplier"], x["item"]))
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Bon de commande"
+    ws.append([f"BON DE COMMANDE — LM DARB — {now_local():%d/%m/%Y}"])
+    ws["A1"].font = Font(bold=True, size=14)
+    ws.append([f"Couverture: {days_cover} jours · Inventaire du {d:%d/%m/%Y}"])
+    ws.append([])
+    cols = ["Fournisseur", "Article", "Stock", "Conso/jour", "À commander", "Prix unit.", "Total (DH)"]
+    ws.append(cols)
+    for c in ws[4]:
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="111827")
+    grand = 0
+    for l in lines:
+        tot = l["qty"] * l["price"] if l["price"] else None
+        grand += tot or 0
+        ws.append([l["supplier"], l["item"], l["stock"], l["per_day"], l["qty"], l["price"], tot])
+    if grand:
+        ws.append([])
+        ws.append(["", "", "", "", "", "TOTAL", round(grand, 2)])
+        ws.cell(ws.max_row, 7).font = Font(bold=True)
+    for col, w in zip("ABCDEFG", (22, 30, 10, 12, 13, 11, 12)):
+        ws.column_dimensions[col].width = w
+    out = io.BytesIO()
+    wb.save(out)
+    text = [f"🛒 بون كوموند ({days_cover} يام):"]
+    cur = None
+    for l in lines:
+        if l["supplier"] != cur:
+            cur = l["supplier"]
+            text.append(f"\n🏪 {cur}")
+        text.append(f"- {l['item']}: {l['qty']} (باقي {fmt(l['stock'])}، ≈{fmt(l['per_day'])}/نهار)")
+    if grand:
+        text.append(f"\n💰 ≈ {fmt(round(grand))} DH")
+    return out.getvalue(), "\n".join(text)
+
+
+def order_tool(ch, inp):
+    data, text = build_order(inp.get("days") or 3, inp.get("supplier"))
+    if data:
+        ch.document(data, f"Bon_de_commande_{now_local():%d_%m}.xlsx")
+    return text + ("\n\n(الفيشي تصيفط للمستعمل)" if data else "")
+
+
+ORDER_TOOL = {
+    "name": "purchase_order",
+    "description": ("كيصاوب بون كوموند (فيشي Excel) على حساب الاستهلاك والحد الأدنى والستوك، مقسم على الفورنيسورات. "
+                    "استعملو ملي يقول «شنو نطلب»، «دير ليا كوموند»، «bon de commande»."),
+    "input_schema": {"type": "object", "properties": {
+        "days": {"type": "integer", "description": "شحال من نهار خاص الكوموند تكفي (الافتراضي 3)"},
+        "supplier": {"type": "string", "description": "غير فورنيسور واحد (اختياري)"}}},
+}
+
+
+# ---------- تقرير الصباح + التذكير ----------
+def report_settings():
+    s = {"report_hour": 8, "remind_hour": 23, "subs": []}
+    s.update(kv("report_settings", {}) or {})
+    return s
+
+
+def chat_from_sub(sub):
+    if sub.get("kind") == "tg":
+        return LangChat(TelegramChat(sub["id"]))
+    if sub.get("kind") == "bird":
+        return LangChat(BirdChat(sub["id"]))
+    return None
+
+
+def sub_of(ch):
+    inner = getattr(ch, "inner", ch)
+    if isinstance(inner, TelegramChat):
+        return {"kind": "tg", "id": inner.chat_id}
+    if isinstance(inner, BirdChat):
+        return {"kind": "bird", "id": inner.to}
+    return None
+
+
+def build_report():
+    d, stock = last_inventory()
+    if not stock:
+        return "☀️ صباح الخير! ما عندي حتى إنفونتير محفوظ. صيفط تصويرة الورقة باش نبداو."
+    out = [f"☀️ صباح الخير! تقرير LM DARB — {now_local():%d/%m}",
+           f"📋 آخر إنفونتير: {d:%d/%m}" + ("" if (now_local() - d).days <= 1 else f" ⚠️ ({(now_local() - d).days} يام هادي)")]
+    mins = kv("minimums", {}) or {}
+    low = [(n, stock[n], m) for n, m in mins.items() if n in stock and stock[n] < m]
+    if low:
+        out.append("\n🔴 تحت الحد الأدنى:")
+        out += [f"- {n}: {fmt(p)} (الحد {fmt(m)})" for n, p, m in low]
+    use = daily_usage()
+    soon = sorted(((stock[n] / u, n) for n, u in use.items() if n in stock and u > 0 and stock[n] / u < 2))
+    if soon:
+        out.append("\n⏳ غادي تسالي قريب:")
+        out += [f"- {n}: كافية ≈ {fmt(round(r, 1))} نهار" for r, n in soon[:10]]
+    invs = _inventories()
+    if len(invs) >= 2:
+        (d1, m1), (d2, m2) = invs[-2], invs[-1]
+        e = _entries_between(d1, d2, list(m1))
+        top = sorted(((m1[n] + e.get(n, 0) - m2[n], n) for n in m1 if n in m2), reverse=True)[:5]
+        top = [(u, n) for u, n in top if u > 0]
+        if top:
+            out.append(f"\n📊 أكثر حاجة تصرفات ({d1:%d/%m} → {d2:%d/%m}):")
+            out += [f"- {n}: {fmt(u)}" for u, n in top]
+    from datetime import timedelta
+    lost = losses_between(datetime.combine(now_local().date(), datetime.min.time()) - timedelta(days=1), now_local())
+    if lost:
+        out.append("\n🗑️ الخسارة من البارح: " + "، ".join(f"{n} × {fmt(q)}" for n, q in lost.items()))
+    _, order_text = build_order(3)
+    if order_text and order_text.startswith("🛒"):
+        n_lines = order_text.count("\n- ")
+        out.append(f"\n🛒 خاصك تطلب {n_lines} سلعة. قول ليا «دير الكوموند» باش نعطيك الفيشي.")
+    return "\n".join(out)
+
+
+def report_tool(ch, inp):
+    s = report_settings()
+    action = inp.get("action", "show")
+    me = sub_of(ch)
+    if action == "subscribe" and me:
+        if me not in s["subs"]:
+            s["subs"].append(me)
+    elif action == "unsubscribe" and me:
+        s["subs"] = [x for x in s["subs"] if x != me]
+    elif action == "set_hours":
+        for k in ("report_hour", "remind_hour"):
+            if inp.get(k) is not None:
+                s[k] = int(inp[k]) % 24
+    elif action == "now":
+        return build_report()
+    kv_put("report_settings", s)
+    on = me in s["subs"]
+    return (f"{'✅ مشترك' if on else '❌ ماشي مشترك'} فتقرير الصباح.\n"
+            f"⏰ التقرير: {s['report_hour']:02d}:00 · تذكير الإنفونتير: {s['remind_hour']:02d}:00 (بتوقيت المغرب)"
+            + ("\n⚠️ فالواتساب، التقرير كيوصل غير إلا كنتي هضرتي مع البوت فآخر 24 ساعة (قانون ديال WhatsApp). تيليغرام ديما كيوصل."
+               if me and me.get("kind") == "bird" else ""))
+
+
+REPORT_TOOL = {
+    "name": "morning_report",
+    "description": ("تقرير الصباح الأوتوماتيكي + تذكير الإنفونتير. subscribe/unsubscribe (هاد الشات)، "
+                    "set_hours (report_hour, remind_hour بالساعة ديال المغرب)، show (الإعدادات)، now (التقرير دابا)."),
+    "input_schema": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["subscribe", "unsubscribe", "set_hours", "show", "now"]},
+        "report_hour": {"type": "integer"}, "remind_hour": {"type": "integer"}}, "required": ["action"]},
+}
+
+
+def _scheduler_tick():
+    s = report_settings()
+    if not s["subs"]:
+        return
+    t = now_local()
+    today = f"{t:%Y-%m-%d}"
+    if t.hour == s["report_hour"] and kv("report_sent") != today:
+        kv_put("report_sent", today)
+        text = build_report()
+        for sub in s["subs"]:
+            ch = chat_from_sub(sub)
+            if ch:
+                safely(ch, lambda c: c.text(text))
+        log_event("morning report sent")
+    if t.hour == s["remind_hour"] and kv("remind_sent") != today:
+        kv_put("remind_sent", today)
+        d, _ = last_inventory()
+        if not d or d.date() < t.date():
+            for sub in s["subs"]:
+                ch = chat_from_sub(sub)
+                if ch:
+                    safely(ch, lambda c: c.text("⏰ ما صيفطتيش الإنفونتير ديال اليوم. صيفط تصويرة الورقة ملي تكمل 📋"))
+            log_event("inventory reminder sent")
+
+
+def _scheduler():
+    while True:
+        threading.Event().wait(60)
+        try:
+            _scheduler_tick()
+        except Exception:  # noqa: BLE001
+            app.logger.exception("scheduler")
+
+
+if os.environ.get("SCHEDULER", "1") != "0":
+    threading.Timer(15, lambda: threading.Thread(target=_scheduler, daemon=True).start()).start()
+
+
+# ---------- الجواب بالصوت ----------
+ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
+
+
+def tts(text):
+    """الكتابة -> صوت OGG/Opus (فوكال). OPENAI_API_KEY ولا ELEVENLABS_API_KEY."""
+    text = re.sub(r"[*_`#>]", "", text)[:1500]
+    if OPENAI_API_KEY:
+        r = requests.post("https://api.openai.com/v1/audio/speech",
+                          headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
+                          json={"model": os.environ.get("TTS_MODEL", "gpt-4o-mini-tts"), "voice": "alloy",
+                                "input": text, "response_format": "opus",
+                                "instructions": "Speak in Moroccan Darija when the text is Darija; natural, friendly, quick."},
+                          timeout=90)
+        r.raise_for_status()
+        return r.content
+    if ELEVENLABS_API_KEY:
+        vid = os.environ.get("ELEVENLABS_VOICE_ID", "EXAVITQu4vr4xnSDxMaL")
+        r = requests.post(f"https://api.elevenlabs.io/v1/text-to-speech/{vid}",
+                          params={"output_format": "opus_48000_64"},
+                          headers={"xi-api-key": ELEVENLABS_API_KEY},
+                          json={"text": text, "model_id": "eleven_multilingual_v2"}, timeout=90)
+        r.raise_for_status()
+        return r.content
+    return None
+
+
+def _tg_voice(self, data):
+    r = requests.post(f"{TG_API}/sendVoice", data={"chat_id": self.chat_id},
+                      files={"voice": ("reply.ogg", data, "audio/ogg")}, timeout=60)
+    log_event(f"send voice {r.status_code}")
+
+
+TelegramChat.voice = _tg_voice
+
+
+def _bird_voice(self, data):
+    tok = base64.urlsafe_b64encode(os.urandom(18)).decode().rstrip("=")
+    _bird_files[tok] = (data, "reply.ogg", datetime.now().timestamp() + 3600)
+    bird_send(self.to, {"audio": {"url": f"{PUBLIC_URL}/f/{tok}/reply.ogg", "voice": True}})
+
+
+BirdChat.voice = _bird_voice
+
+
+def voice_reply(ch, text):
+    if not getattr(ch, "wants_voice", False) or not hasattr(ch, "voice"):
+        return
+    try:
+        audio = tts(text)
+        if audio:
+            ch.voice(audio)
+    except Exception:  # noqa: BLE001
+        app.logger.exception("tts")
+
+
+# ---------- الداشبورد ----------
+DASH_HTML = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>LM DARB · Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>body{margin:0;font-family:system-ui,sans-serif;background:#f6f7f9;color:#1d2433}
+header{background:#111827;color:#fff;padding:18px 20px}header h1{margin:0;font-size:1.3rem}
+main{max-width:1100px;margin:auto;padding:16px;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+.card{background:#fff;border-radius:12px;padding:16px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.kpi{font-size:1.8rem;font-weight:700}.muted{color:#6b7280;font-size:.85rem}
+table{width:100%;border-collapse:collapse;font-size:.9rem}td,th{padding:5px;border-bottom:1px solid #eee;text-align:left}
+.red{color:#b91c1c}</style></head><body>
+<header><h1>LM DARB · Dashboard</h1><div class="muted" style="color:#cbd5e1">__UPDATED__</div></header>
+<main>
+<div class="card"><div class="muted">Valeur du stock</div><div class="kpi">__VALUE__</div><div class="muted">Inventaire du __INVDATE__</div></div>
+<div class="card"><div class="muted">Pertes (30 jours)</div><div class="kpi">__LOSSES__</div></div>
+<div class="card"><div class="muted">Sous le minimum</div><div class="kpi red">__LOWN__</div><div>__LOWLIST__</div></div>
+<div class="card" style="grid-column:1/-1"><h3>Consommation moyenne / jour (top 15)</h3><canvas id="c1" height="110"></canvas></div>
+<div class="card" style="grid-column:1/-1"><h3>Évolution du stock (top 6)</h3><canvas id="c2" height="110"></canvas></div>
+<div class="card" style="grid-column:1/-1"><h3>Stock actuel</h3>__TABLE__</div>
+</main>
+<script>const D=__DATA__;
+new Chart(c1,{type:'bar',data:{labels:D.use.map(x=>x[0]),datasets:[{label:'/jour',data:D.use.map(x=>x[1]),backgroundColor:'#2563eb'}]},options:{indexAxis:'y',plugins:{legend:{display:false}}}});
+new Chart(c2,{type:'line',data:{labels:D.dates,datasets:D.series.map(s=>({label:s.name,data:s.data,tension:.25}))}});
+</script></body></html>"""
+
+
+@app.get("/dash")
+@admin_only
+def dashboard():
+    import html as _h
+    d, stock = last_inventory()
+    pr = prices()
+    value = sum(q * (price_for(n, pr) or 0) for n, q in stock.items())
+    use = sorted(daily_usage().items(), key=lambda x: -x[1])[:15]
+    invs = _inventories()[-20:]
+    top = [n for n, _ in use[:6]]
+    series = [{"name": n, "data": [m.get(n) for _, m in invs]} for n in top]
+    mins = kv("minimums", {}) or {}
+    low = [n for n, m in mins.items() if n in stock and stock[n] < m]
+    since = now_local().toordinal() - 30
+    lost = sum((to_num(l["qty"]) or 0) * (price_for(l["item"], pr) or 0) for l in losses()
+               if (_d(l.get("date")) or now_local()).toordinal() >= since)
+    rows = "".join(f"<tr><td>{_h.escape(n)}</td><td>{fmt(q)}</td><td>{fmt(round(dict(use).get(n, daily_usage().get(n, 0)), 1))}</td>"
+                   f"<td class='{'red' if n in low else ''}'>{fmt(mins[n]) if n in mins else ''}</td></tr>"
+                   for n, q in sorted(stock.items()))
+    table = f"<table><tr><th>Article</th><th>Stock</th><th>Conso/j</th><th>Min</th></tr>{rows}</table>"
+    data = {"use": [[n, round(u, 1)] for n, u in use], "dates": [f"{x:%d/%m}" for x, _ in invs], "series": series}
+    return (DASH_HTML.replace("__UPDATED__", f"{now_local():%d/%m/%Y %H:%M}")
+            .replace("__VALUE__", f"{fmt(round(value))} DH" if value else "—")
+            .replace("__INVDATE__", f"{d:%d/%m/%Y}" if d else "—")
+            .replace("__LOSSES__", f"{fmt(round(lost))} DH" if lost else "0")
+            .replace("__LOWN__", str(len(low))).replace("__LOWLIST__", _h.escape("، ".join(low)))
+            .replace("__TABLE__", table).replace("__DATA__", json.dumps(data, ensure_ascii=False)))
+
+
+def dash_link():
+    return f"{PUBLIC_URL}/dash?key={ADMIN_KEY}" if ADMIN_KEY else "(ناقص ADMIN_KEY فـ Render)"
+
+
 # Render الفابور كيعس السيرفر من بعد 15 دقيقة بلا زيارات، وكياخد ~50 ثانية باش يفيق.
 # كنزورو راسنا كل 10 دقايق باش يبقى فايق (750 ساعة فابور فالشهر كيكفيو لسيرفيس واحد).
 KEEP_AWAKE = os.environ.get("KEEP_AWAKE", "1") != "0"
@@ -2654,4 +3182,5 @@ if __name__ == "__main__":
 
 
 CHAT_TOOLS = [DELETE_TOOL, RULE_TOOL, LESSON_TOOL, FIX_INVENTORY_TOOL, TRANSFER_TOOL, MANAGE_TRANSFERS_TOOL, MIN_TOOL, CONSUMPTION_TOOL,
-              READ_EXCEL_TOOL, EDIT_EXCEL_TOOL, UNDO_EXCEL_TOOL, IMAGE_TOOL]
+              READ_EXCEL_TOOL, EDIT_EXCEL_TOOL, UNDO_EXCEL_TOOL, IMAGE_TOOL,
+              VALUE_TOOL, LOSS_TOOL, ORDER_TOOL, REPORT_TOOL]
