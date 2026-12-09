@@ -849,6 +849,8 @@ HELP = ("سلام 👋 صيفط ليا:\n1) فيشي INV (xlsx)\n2) فيشي Sui
 def classify_photo(data, mime, caption=""):
     """inventory (ورقة الستوك) / car_part (بياسة ديال الطوموبيل) / other."""
     cap = caption.lower()
+    if any(w in cap for w in ("facture", "bon", "fatura", "فاكتورة", "فاتورة", "بون", "دخلات", "entree", "entrée")):
+        return "invoice"
     if any(w in cap for w in ("inv", "stock", "ستوك", "انفونتير", "إنفونتير", "لونفونتير")):
         return "inventory"
     try:
@@ -856,11 +858,12 @@ def classify_photo(data, mime, caption=""):
             {"type": "image", "source": {"type": "base64", "media_type": mime or "image/jpeg",
                                          "data": base64.b64encode(data).decode()}},
             {"type": "text", "text": ("Reply with exactly one word. 'inventory' if this is a stock/inventory "
-                                      "count sheet or table (paper or screen). 'car_part' if it shows a car/vehicle "
-                                      "part or spare part. Otherwise 'other'."
+                                      "count sheet or table (paper or screen). 'invoice' if it is a supplier invoice, "
+                                      "delivery note (bon de livraison), receipt or bon de réception listing goods "
+                                      "received. 'car_part' if it shows a car/vehicle part or spare part. Otherwise 'other'."
                                       + (f" User caption: {caption}" if caption else ""))}]}])
         word = "".join(b.text for b in r.content if b.type == "text").strip().lower()
-        for k in ("inventory", "car_part", "other"):
+        for k in ("inventory", "invoice", "car_part", "other"):
             if k in word:
                 return k
     except Exception:  # noqa: BLE001
@@ -919,6 +922,8 @@ def on_other_photo(ch, data, mime, caption=""):
 def on_image(ch, data, mime, caption=""):
     kind = classify_photo(data, mime, caption)
     log_event(f"photo kind={kind}")
+    if kind == "invoice":
+        return on_invoice_image(ch, data, mime, caption)
     if kind == "car_part":
         return on_car_part(ch, data, mime, caption)
     if kind == "other":
@@ -1742,6 +1747,7 @@ CHAT_SYSTEM = (
     "عندك حتى تاريخ الإنفونتيرات اللي فاتو. لأسئلة الاستهلاك استعمل الأداة consumption (ما تحسبش بيدك). "
     "إلا قال ليك تعقل على شي حاجة ولا علمك قاعدة، حفظها بـ manage_rule. "
     "إلا طلب منك تصويرة ولا رسم ديال شي حاجة، صاوبها بـ make_image. "
+    "إلا عطاك تاريخ الصلاحية ديال شي سلعة (DLC، كتسالي، périmé)، سجلو بـ manage_expiry. "
     "إلا طلب شي فيشي (xlsx، الإنفونتير، الفيشي)، صيفطو بـ send_file. ما تقولش أبدا بلي صيفطتي شي فيشي ولا درتي شي حاجة بلا ما تستعمل الأداة ديالها. "
     "إلا سولك شنو يطلب ولا بغا كوموند، استعمل purchase_order. "
     "إلا قال طاحت/خسرات/تحرقات شي سلعة، سجلها بـ record_loss. "
@@ -1828,6 +1834,8 @@ def run_tool(ch, name, inp):  # noqa: C901
     try:
         if name == "manage_rule":
             return rule_tool(inp)
+        if name == "manage_expiry":
+            return expiry_tool(inp)
         if name == "send_file":
             return send_file_tool(ch, inp)
         if name == "stock_value":
@@ -2140,9 +2148,9 @@ def entrees_xlsx(rows):
     return out.getvalue()
 
 
-def read_pdf_entrees(data, product_names):
+def read_pdf_entrees(data, product_names, mime="application/pdf"):
     prompt = (
-        "هادا PDF ديال السلعة اللي دخلات لمطعم LM DARB (bon de livraison، facture، ولا bon de réception).\n"
+        "هادي وثيقة (PDF ولا تصويرة) ديال السلعة اللي دخلات لمطعم LM DARB (bon de livraison، facture، ولا bon de réception).\n"
         "خرج منو: الفورنيسور، التاريخ (DD/MM/YYYY)، رقم الوثيقة، وكل سطر ديال السلعة بالكمية والوحدة.\n"
         + ("طابق كل سلعة مع السمية ديالها فلائحة الإنفونتير (inv_name)، ولا null إلا ما كاينش:\n"
            + "\n".join(f"- {n}" for n in product_names) + "\n" if product_names else "")
@@ -2151,14 +2159,20 @@ def read_pdf_entrees(data, product_names):
         '"lines": [{"item": "...", "qty": <رقم>, "unit": "...", "price": <ثمن الوحدة HT بالدرهم ولا null>, '
         '"inv_name": "<ولا null>"}]}]}'
     ) + rules_block()
-    return ask_json([
-        {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
-                                        "data": base64.b64encode(data).decode()}},
-        {"type": "text", "text": prompt}], max_tokens=8000).get("docs", [])
+    block = ({"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
+                                             "data": base64.b64encode(data).decode()}}
+             if mime == "application/pdf" else
+             {"type": "image", "source": {"type": "base64", "media_type": mime,
+                                          "data": base64.b64encode(data).decode()}})
+    return ask_json([block, {"type": "text", "text": prompt}], max_tokens=8000).get("docs", [])
 
 
-def on_pdf(ch, data, fname):
-    ch.text("⏳ كنقرا الـ PDF...")
+def on_invoice_image(ch, data, mime, caption=""):
+    on_pdf(ch, data, f"photo_{datetime.now():%d_%m_%H%M}.jpg", mime=mime or "image/jpeg")
+
+
+def on_pdf(ch, data, fname, mime="application/pdf"):
+    ch.text("⏳ كنقرا الـ PDF..." if mime == "application/pdf" else "🧾 كنقرا الفاكتورة...")
     names = []
     if os.path.exists(INV_PATH):
         wb = load_workbook(INV_PATH)
@@ -2167,7 +2181,7 @@ def on_pdf(ch, data, fname):
             if lay:
                 names = [n for _, n in inv_products(ws, lay)]
                 break
-    docs = read_pdf_entrees(data, names)
+    docs = read_pdf_entrees(data, names, mime)
     rows = load_entrees()
     seen = {(str(r.get("Fournisseur")), str(r.get("N° document")), str(r.get("Date"))) for r in rows}
     added, skipped, lines = 0, [], []
@@ -2201,7 +2215,7 @@ def on_pdf(ch, data, fname):
     if skipped:
         summary += "\n\n⚠️ هادو ديجا كانو، ما زدتهمش: " + "، ".join(skipped)
     ch.text(summary)
-    remember(ch.key, "user", f"[صيفطت PDF ديال السلعة اللي دخلات: {fname}]")
+    remember(ch.key, "user", f"[صيفطت وثيقة ديال السلعة اللي دخلات: {fname}]")
     remember(ch.key, "assistant", summary)
 
 
@@ -3081,6 +3095,10 @@ def build_report():
     if soon:
         out.append("\n⏳ غادي تسالي قريب:")
         out += [f"- {n}: كافية ≈ {fmt(round(r, 1))} نهار" for r, n in soon[:10]]
+    exp = expiry_alerts(1)
+    if exp:
+        out.append("\n📅 الصلاحية:")
+        out += exp
     invs = _inventories()
     if len(invs) >= 2:
         (d1, m1), (d2, m2) = invs[-2], invs[-1]
@@ -3331,6 +3349,67 @@ def agent_ask():
     return {"answer": "\n".join(ch.out)[:2000]}
 
 
+# ---------- تاريخ الصلاحية (DLC) ----------
+def expiries():
+    return list(kv("expiry", []) or [])
+
+
+def expiry_tool(inp):
+    action = inp.get("action", "add")
+    ex = expiries()
+    if action == "add":
+        d = _d(inp.get("date"))
+        if not inp.get("item") or not d:
+            return "خاص السلعة والتاريخ (DD/MM/YYYY)."
+        _, stock = last_inventory()
+        name = match_name(inp["item"], list(stock)) or inp["item"]
+        ex.append({"item": name, "date": f"{d:%d/%m/%Y}", "qty": inp.get("qty"), "note": inp.get("note") or ""})
+        ex.sort(key=lambda x: _d(x["date"]) or datetime.max)
+        kv_put("expiry", ex[-300:])
+        left = (d.date() - now_local().date()).days
+        return f"✅ تسجل: {name} كتسالي {d:%d/%m/%Y} (باقي {left} يوم). غادي نفكرك نهار قبل."
+    if action == "remove":
+        i = (inp.get("number") or 0) - 1
+        if not 0 <= i < len(ex):
+            return "رقم غالط."
+        x = ex.pop(i)
+        kv_put("expiry", ex)
+        return f"تحيد: {x['item']} ({x['date']})"
+    if not ex:
+        return "ما كاين حتى تاريخ صلاحية مسجل."
+    today = now_local().date()
+    out = ["📅 تواريخ الصلاحية:"]
+    for i, x in enumerate(ex, 1):
+        d = _d(x["date"])
+        left = (d.date() - today).days if d else None
+        tag = "❌ فاتت" if left is not None and left < 0 else ("🔴 اليوم" if left == 0 else ("🟠 غدا" if left == 1 else f"{left} يوم"))
+        out.append(f"{i}. {x['item']}" + (f" × {fmt(to_num(x['qty']))}" if to_num(x.get("qty")) else "")
+                   + f" — {x['date']} ({tag})")
+    return "\n".join(out)
+
+
+def expiry_alerts(days=1):
+    today = now_local().date()
+    out = []
+    for x in expiries():
+        d = _d(x["date"])
+        if d and (d.date() - today).days <= days:
+            left = (d.date() - today).days
+            out.append(f"- {x['item']}: " + ("فاتت ❌" if left < 0 else "اليوم 🔴" if left == 0 else "غدا 🟠"))
+    return out
+
+
+EXPIRY_TOOL = {
+    "name": "manage_expiry",
+    "description": ("تاريخ الصلاحية (DLC / péremption). add: سجل سلعة وتاريخ (item, date DD/MM/YYYY, qty اختياري)، "
+                    "list: عرض الكل، remove: حيد بالرقم (ملي تسالي ولا تستعملات). البوت كيفكر نهار قبل فتقرير الصباح."),
+    "input_schema": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["add", "list", "remove"]},
+        "item": {"type": "string"}, "date": {"type": "string"}, "qty": {"type": "number"},
+        "note": {"type": "string"}, "number": {"type": "integer"}}, "required": ["action"]},
+}
+
+
 def dash_link():
     return f"{PUBLIC_URL}/dash?key={ADMIN_KEY}" if ADMIN_KEY else "(ناقص ADMIN_KEY فـ Render)"
 
@@ -3363,4 +3442,4 @@ if __name__ == "__main__":
 
 CHAT_TOOLS = [DELETE_TOOL, RULE_TOOL, LESSON_TOOL, FIX_INVENTORY_TOOL, TRANSFER_TOOL, MANAGE_TRANSFERS_TOOL, MIN_TOOL, CONSUMPTION_TOOL,
               READ_EXCEL_TOOL, EDIT_EXCEL_TOOL, UNDO_EXCEL_TOOL, IMAGE_TOOL,
-              VALUE_TOOL, LOSS_TOOL, ORDER_TOOL, REPORT_TOOL, SEND_FILE_TOOL]
+              VALUE_TOOL, LOSS_TOOL, ORDER_TOOL, REPORT_TOOL, SEND_FILE_TOOL, EXPIRY_TOOL]
