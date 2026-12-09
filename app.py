@@ -1684,6 +1684,32 @@ READ_EXCEL_TOOL = {
         "range": {"type": "string", "description": "مثلا A1:H40 (اختياري)"}}, "required": ["file"]},
 }
 
+SEND_FILE_TOOL = {
+    "name": "send_file",
+    "description": ("كيصيفط فيشي للمستعمل (Excel). هادي هي الطريقة الوحيدة باش تصيفط فيشي: "
+                    "ما تقولش أبدا «صيفطت ليك الفيشي» إلا ما استعملتيش هاد الأداة ونجحات. "
+                    "dernier = آخر إنفونتير معمّر، inv = الموديل، transferts = Suivi transferts، entrees = سجل السلعة اللي دخلات."),
+    "input_schema": {"type": "object", "properties": {"file": _FILE_ENUM}, "required": ["file"]},
+}
+
+
+def send_file_tool(ch, inp):
+    file = inp.get("file")
+    if file not in EXCEL_FILES:
+        return "فيشي ماشي معروف."
+    restore_files(ch)
+    label, path = EXCEL_FILES[file]
+    if not os.path.exists(path):
+        return f"❌ ما عنديش الفيشي {label}. ما تقولش بلي تصيفط."
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        ch.document(data, os.path.basename(path))
+    except Exception as e:  # noqa: BLE001
+        return f"❌ ما قدرتش نصيفط {label}: {e}. قول للمستعمل بلي ما تصيفطش."
+    return f"✅ تصيفط الفيشي {label} ({os.path.basename(path)})."
+
+
 EDIT_EXCEL_TOOL = {
     "name": "edit_excel",
     "description": (
@@ -1711,6 +1737,7 @@ CHAT_SYSTEM = (
     "عندك حتى تاريخ الإنفونتيرات اللي فاتو. لأسئلة الاستهلاك استعمل الأداة consumption (ما تحسبش بيدك). "
     "إلا قال ليك تعقل على شي حاجة ولا علمك قاعدة، حفظها بـ manage_rule. "
     "إلا طلب منك تصويرة ولا رسم ديال شي حاجة، صاوبها بـ make_image. "
+    "إلا طلب شي فيشي (xlsx، الإنفونتير، الفيشي)، صيفطو بـ send_file. ما تقولش أبدا بلي صيفطتي شي فيشي ولا درتي شي حاجة بلا ما تستعمل الأداة ديالها. "
     "إلا سولك شنو يطلب ولا بغا كوموند، استعمل purchase_order. "
     "إلا قال طاحت/خسرات/تحرقات شي سلعة، سجلها بـ record_loss. "
     "لأسئلة الفلوس (شحال كيسوى الستوك، شحال كنصرفو) استعمل stock_value؛ وإلا عطاك ثمن، سجلو بـ set_price. "
@@ -1796,6 +1823,8 @@ def run_tool(ch, name, inp):  # noqa: C901
     try:
         if name == "manage_rule":
             return rule_tool(inp)
+        if name == "send_file":
+            return send_file_tool(ch, inp)
         if name == "stock_value":
             return value_tool(inp)
         if name == "record_loss":
@@ -3287,4 +3316,4 @@ if __name__ == "__main__":
 
 CHAT_TOOLS = [DELETE_TOOL, RULE_TOOL, LESSON_TOOL, FIX_INVENTORY_TOOL, TRANSFER_TOOL, MANAGE_TRANSFERS_TOOL, MIN_TOOL, CONSUMPTION_TOOL,
               READ_EXCEL_TOOL, EDIT_EXCEL_TOOL, UNDO_EXCEL_TOOL, IMAGE_TOOL,
-              VALUE_TOOL, LOSS_TOOL, ORDER_TOOL, REPORT_TOOL]
+              VALUE_TOOL, LOSS_TOOL, ORDER_TOOL, REPORT_TOOL, SEND_FILE_TOOL]
