@@ -3057,7 +3057,9 @@ ORDER_TOOL = {
 
 # ---------- تقرير الصباح + التذكير ----------
 def report_settings():
-    s = {"report_hour": 8, "remind_hour": 23, "subs": []}
+    # الأدمين (تيليغرام) مشترك من الأول، والتذكير مع 3 ديال الليل (الإنفونتير كيتدار من بعد ما يسد المطعم)
+    admins = [{"kind": "tg", "id": int(i)} for i in LANG_ADMINS if i.isdigit()]
+    s = {"report_hour": 8, "remind_hour": 3, "subs": admins}
     s.update(kv("report_settings", {}) or {})
     return s
 
@@ -3168,13 +3170,26 @@ def _scheduler_tick():
         log_event("morning report sent")
     if t.hour == s["remind_hour"] and kv("remind_sent") != today:
         kv_put("remind_sent", today)
-        d, _ = last_inventory()
-        if not d or d.date() < t.date():
+        last_saved = latest_inventory_saved()
+        if not last_saved or (t - last_saved).total_seconds() > 20 * 3600:
             for sub in s["subs"]:
                 ch = chat_from_sub(sub)
                 if ch:
                     safely(ch, lambda c: c.text("⏰ ما صيفطتيش الإنفونتير ديال اليوم. صيفط تصويرة الورقة ملي تكمل 📋"))
             log_event("inventory reminder sent")
+
+
+def latest_inventory_saved():
+    """الوقت اللي تسجل فيه آخر إنفونتير (ماشي التاريخ ديال الورقة)."""
+    try:
+        invs = db.recent_inventories(1)
+        if invs:
+            created = invs[0][2]
+            return datetime.strptime(str(created)[:19], "%Y-%m-%d %H:%M:%S") if created else _d(invs[0][1])
+    except Exception:  # noqa: BLE001
+        app.logger.exception("latest_inventory_saved")
+    d, _ = last_inventory()
+    return d
 
 
 def _scheduler():
