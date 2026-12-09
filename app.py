@@ -3151,6 +3151,54 @@ def dashboard():
             .replace("__TABLE__", table).replace("__DATA__", json.dumps(data, ensure_ascii=False)))
 
 
+# ---------- المكالمات (ElevenLabs Agent فالواتساب): الأجنت كيسول البوت هنا ----------
+def agent_secret():
+    return os.environ.get("AGENT_SECRET") or (
+        hashlib.sha256(f"agent:{ADMIN_KEY}".encode()).hexdigest()[:32] if ADMIN_KEY else "")
+
+
+class CaptureChat:
+    def __init__(self, key):
+        self.key = key
+        self.out = []
+
+    def text(self, body):
+        self.out.append(body)
+
+    def typing(self):
+        pass
+
+    def document(self, data, filename):
+        self.out.append(f"(الفيشي {filename} واجد، يقدر يطلبو فالواتساب ولا تيليغرام)")
+
+    def button(self, body, label, url):
+        self.out.append(body)
+
+
+VOICE_RULES = ("\n\nمهم: هاد الجواب غادي يتقرا بالصوت فمكالمة. جاوب قصير بزاف (جملة ولا جوج)، "
+               "بلا لائحات، بلا رموز، بلا إيموجي، والأرقام بالحروف إلا كانو صغار.")
+
+
+@app.post("/agent/ask")
+def agent_ask():
+    sec = agent_secret()
+    if not sec or not hmac.compare_digest(request.headers.get("X-Agent-Secret", ""), sec):
+        return {"error": "forbidden"}, 403
+    body = request.get_json(silent=True) or {}
+    q = (body.get("question") or "").strip()
+    if not q:
+        return {"answer": "شنو بغيتي تعرف؟"}
+    ch = CaptureChat("call" + re.sub(r"\W", "", str(body.get("caller") or "agent"))[:30])
+    log_event(f"agent ask {q[:60]!r}")
+    try:
+        with _chat_lock(ch.key):
+            _on_chat(ch, q + VOICE_RULES)
+    except Exception as e:  # noqa: BLE001
+        app.logger.exception("agent ask")
+        return {"answer": f"وقع مشكل: {e}"}
+    return {"answer": "\n".join(ch.out)[:2000]}
+
+
 def dash_link():
     return f"{PUBLIC_URL}/dash?key={ADMIN_KEY}" if ADMIN_KEY else "(ناقص ADMIN_KEY فـ Render)"
 
