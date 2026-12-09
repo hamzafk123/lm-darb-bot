@@ -16,6 +16,7 @@ import os
 import re
 import sys
 import threading
+import time
 import traceback
 import unicodedata
 from datetime import datetime
@@ -39,6 +40,7 @@ CHAT_MODEL = os.environ.get("CHAT_MODEL", "claude-haiku-5-5")       # الهضر
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 NEMOTRON_MODEL = os.environ.get("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
 NVIDIA_URL = os.environ.get("NVIDIA_URL", "https://integrate.api.nvidia.com/v1/chat/completions")
+NEMOTRON_TIMEOUT = int(os.environ.get("NEMOTRON_TIMEOUT", "40"))  # من بعدها Claude كيجاوب بلاصتو
 CHAT_ENGINE = os.environ.get("CHAT_ENGINE", "nemotron" if NVIDIA_API_KEY else "claude").strip().lower()
 GRAPH_VERSION = os.environ.get("GRAPH_VERSION", "v21.0")
 # Bird (واتساب بلا Meta Developer): BIRD_API_KEY (bk_eu1_...) و BIRD_FROM (النمرة اللي مكونيكطية فـ Bird، بحال +2126...)
@@ -1933,6 +1935,9 @@ def stick(ch, complaint):
 
 def on_chat(ch, text):
     cmd = text.strip().split()[0].split("@")[0].lower() if text.strip() else ""
+    if cmd in ("/speed", "/sor3a"):
+        getattr(ch, "native_text", ch.text)("⏱️ " + _speed.get(ch.key, f"ما كاين حتى توقيت باقي. المحرك: {CHAT_ENGINE}"))
+        return
     if cmd in STICK_CMDS:
         complaint = text.strip()[len(text.strip().split()[0]):].strip()
         getattr(ch, "native_text", ch.text)(stick(ch, complaint))
@@ -1985,8 +1990,9 @@ def _on_chat(ch, text):
     if CHAT_ENGINE == "nemotron" and NVIDIA_API_KEY and lang != "wolof":
         try:
             reply = nemotron_chat(ch, messages, "\n\n".join(b["text"] for b in system))
-        except Exception:  # noqa: BLE001  إلا طاح Nemotron، Claude كيكمّل بلاصتو
+        except Exception as e:  # noqa: BLE001  إلا طاح Nemotron، Claude كيكمّل بلاصتو
             app.logger.exception("nemotron")
+            _speed[ch.key] = f"Nemotron طاح ({str(e)[:200]})، جاوب Claude بلاصتو"
             reply = None
         if reply is not None:
             if ch.key in _history:
@@ -1994,6 +2000,7 @@ def _on_chat(ch, text):
             getattr(ch, "native_text", ch.text)(reply)
             voice_reply(ch, reply)
             return
+    tc = time.time()
     for _ in range(8):
         msg = claude.messages.create(
             model=CLAUDE_MODEL if lang == "wolof" else CHAT_MODEL, max_tokens=3000, tools=CHAT_TOOLS, messages=messages, system=system)
@@ -2004,6 +2011,7 @@ def _on_chat(ch, text):
                    for b in msg.content if b.type == "tool_use"]
         messages.append({"role": "user", "content": results})
     reply = "".join(b.text for b in msg.content if b.type == "text").strip() or "✅"
+    _speed[ch.key] = (_speed.get(ch.key, "") + " | " if "طاح" in _speed.get(ch.key, "") else "") + f"Claude: {time.time() - tc:.1f}s"
     if ch.key in _history:
         remember(ch.key, "assistant", reply)
     getattr(ch, "native_text", ch.text)(reply)
@@ -2025,22 +2033,32 @@ def _tool_text(out):
     return json.dumps(out, ensure_ascii=False, default=str)
 
 
+_speed = {}  # آخر توقيت لكل شات، كيبان بـ /speed
+
+
 def nemotron_chat(ch, messages, system_text):
     """نفس الهضرة ديال Claude ولكن بـ Nemotron (OpenAI-compatible)، مع نفس الأدوات."""
+    t0 = time.time()
+    steps = []
     msgs = [{"role": "system", "content": system_text}]
     for m in messages:
         c = m["content"]
         msgs.append({"role": m["role"], "content": c if isinstance(c, str) else _tool_text(c)})
     tools = _oa_tools()
     for _ in range(8):
-        r = requests.post(NVIDIA_URL, timeout=110, headers={"Authorization": f"Bearer {NVIDIA_API_KEY}"}, json={
+        t1 = time.time()
+        r = requests.post(NVIDIA_URL, timeout=(10, NEMOTRON_TIMEOUT), headers={"Authorization": f"Bearer {NVIDIA_API_KEY}"}, json={
             "model": NEMOTRON_MODEL, "messages": msgs, "tools": tools, "tool_choice": "auto",
             "max_tokens": 3000, "temperature": 0.6, "top_p": 0.95,
             "chat_template_kwargs": {"enable_thinking": False}})
-        r.raise_for_status()
+        steps.append(f"nemotron {time.time() - t1:.1f}s")
+        if r.status_code >= 400:
+            raise RuntimeError(f"NVIDIA {r.status_code}: {r.text[:300]}")
         m = r.json()["choices"][0]["message"]
         calls = m.get("tool_calls") or []
         if not calls:
+            _speed[ch.key] = f"Nemotron: {time.time() - t0:.1f}s ({' + '.join(steps)})"
+            app.logger.info("nemotron %s", _speed[ch.key])
             text = re.sub(r"<think>[\s\S]*?</think>", "", m.get("content") or "").strip()
             return text or "✅"
         msgs.append({"role": "assistant", "content": m.get("content") or "", "tool_calls": calls})
@@ -2050,8 +2068,10 @@ def nemotron_chat(ch, messages, system_text):
             except ValueError:
                 args = {}
             ch.typing()
+            t2 = time.time()
             msgs.append({"role": "tool", "tool_call_id": c["id"],
                          "content": _tool_text(run_tool(ch, c["function"]["name"], args))})
+            steps.append(f"{c['function']['name']} {time.time() - t2:.1f}s")
     return "✅"
 
 
