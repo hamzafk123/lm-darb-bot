@@ -920,6 +920,9 @@ def on_other_photo(ch, data, mime, caption=""):
 
 
 def on_image(ch, data, mime, caption=""):
+    _last_photo[ch.key] = (data, mime or "image/jpeg")
+    if re.search(r"(فيسبوك|facebook|نشر|انشر|بوست|post)", caption or "", re.I):
+        return on_chat(ch, caption)
     kind = classify_photo(data, mime, caption)
     log_event(f"photo kind={kind}")
     if kind == "invoice":
@@ -1747,6 +1750,7 @@ CHAT_SYSTEM = (
     "عندك حتى تاريخ الإنفونتيرات اللي فاتو. لأسئلة الاستهلاك استعمل الأداة consumption (ما تحسبش بيدك). "
     "إلا قال ليك تعقل على شي حاجة ولا علمك قاعدة، حفظها بـ manage_rule. "
     "إلا طلب منك تصويرة ولا رسم ديال شي حاجة، صاوبها بـ make_image. "
+    "لصفحة الفيسبوك: باش تنشر استعمل facebook_post (وري النص للمستعمل قبل)، وللإعدادات والمعلومات ديال الصفحة facebook_settings. "
     "إلا عطاك تاريخ الصلاحية ديال شي سلعة (DLC، كتسالي، périmé)، سجلو بـ manage_expiry. "
     "إلا طلب شي فيشي (xlsx، الإنفونتير، الفيشي)، صيفطو بـ send_file. ما تقولش أبدا بلي صيفطتي شي فيشي ولا درتي شي حاجة بلا ما تستعمل الأداة ديالها. "
     "إلا سولك شنو يطلب ولا بغا كوموند، استعمل purchase_order. "
@@ -1834,6 +1838,10 @@ def run_tool(ch, name, inp):  # noqa: C901
     try:
         if name == "manage_rule":
             return rule_tool(inp)
+        if name == "facebook_post":
+            return fb_post_tool(ch, inp)
+        if name == "facebook_settings":
+            return fb_settings_tool(inp)
         if name == "manage_expiry":
             return expiry_tool(inp)
         if name == "send_file":
@@ -3425,6 +3433,214 @@ EXPIRY_TOOL = {
 }
 
 
+# ---------- صفحة فيسبوك: نشر، Messenger، كومونطيرات ----------
+FB_PAGE_ID = os.environ.get("FB_PAGE_ID", "")
+FB_PAGE_TOKEN = os.environ.get("FB_PAGE_TOKEN", "")
+FB_VERIFY_TOKEN = os.environ.get("FB_VERIFY_TOKEN", "")
+FB_APP_SECRET = os.environ.get("FB_APP_SECRET", "")
+_last_photo = {}  # chat key -> (bytes, mime): آخر تصويرة باش تتنشر
+
+
+def fb_on():
+    return bool(FB_PAGE_ID and FB_PAGE_TOKEN)
+
+
+def fb_settings():
+    s = {"auto_messages": True, "auto_comments": True, "info": ""}
+    s.update(kv("fb_settings", {}) or {})
+    return s
+
+
+def fb_api(method, path, **kw):
+    params = kw.pop("params", {}) or {}
+    params["access_token"] = FB_PAGE_TOKEN
+    r = requests.request(method, f"{GRAPH}/{path}", params=params, timeout=60, **kw)
+    log_event(f"fb {method} {path.split('?')[0]} {r.status_code} {'' if r.ok else r.text[:200]}")
+    r.raise_for_status()
+    return r.json()
+
+
+def fb_post_tool(ch, inp):
+    if not fb_on():
+        return "❌ الصفحة ما مربوطاش (ناقص FB_PAGE_ID و FB_PAGE_TOKEN فـ Render)."
+    text = (inp.get("message") or "").strip()
+    src = inp.get("image", "none")
+    when = None
+    if inp.get("schedule"):
+        try:
+            when = datetime.strptime(inp["schedule"], "%d/%m/%Y %H:%M").replace(tzinfo=TZ)
+        except ValueError:
+            return "التوقيت خاصو يكون DD/MM/YYYY HH:MM."
+        if (when.timestamp() - datetime.now(TZ).timestamp()) < 11 * 60:
+            return "فيسبوك كيقبل البرمجة غير من 10 دقايق للفوق. ولا نشر دابا."
+    extra = {"published": "false", "scheduled_publish_time": str(int(when.timestamp()))} if when else {}
+    img = None
+    if src == "last_photo":
+        img = _last_photo.get(ch.key)
+        if not img:
+            return "ما لقيتش تصويرة. صيفط التصويرة اللي بغيتي تنشر عاد قول ليا ننشرها."
+    elif src == "generate":
+        img = (gen_image(inp.get("image_prompt") or text, "square"), "image/png")
+    if img:
+        res = fb_api("POST", f"{FB_PAGE_ID}/photos", data={"caption": text, **extra},
+                     files={"source": ("post.jpg", img[0], img[1])})
+    else:
+        if not text:
+            return "خاص الكتابة ديال البوست."
+        res = fb_api("POST", f"{FB_PAGE_ID}/feed", data={"message": text, **extra})
+    pid = res.get("post_id") or res.get("id")
+    return (f"✅ {'تبرمج للنشر ' + inp['schedule'] if when else 'تنشر'} فالصفحة (id {pid})."
+            + ("" if when else f"\nhttps://facebook.com/{pid}"))
+
+
+FB_POST_TOOL = {
+    "name": "facebook_post",
+    "description": ("كينشر بوست فصفحة الفيسبوك. اكتب message مزيان (بلغة المستعمل ولا كيف طلب، مع إيموجي خفاف). "
+                    "image: last_photo (آخر تصويرة صيفطها المستعمل)، generate (تصويرة جديدة بـ image_prompt بالإنجليزية)، ولا none. "
+                    "schedule: DD/MM/YYYY HH:MM إلا بغا يبرمجو. قبل ما تنشر، وري للمستعمل النص وتسنى الموافقة ديالو، إلا قال «نشر دغيا»."),
+    "input_schema": {"type": "object", "properties": {
+        "message": {"type": "string"}, "image": {"type": "string", "enum": ["last_photo", "generate", "none"]},
+        "image_prompt": {"type": "string"}, "schedule": {"type": "string"}}, "required": ["message"]},
+}
+
+
+def fb_settings_tool(inp):
+    s = fb_settings()
+    for k in ("auto_messages", "auto_comments"):
+        if inp.get(k) is not None:
+            s[k] = bool(inp[k])
+    if inp.get("info") is not None:
+        s["info"] = inp["info"] if inp.get("replace_info") else (s["info"] + "\n" + inp["info"]).strip()
+    kv_put("fb_settings", s)
+    return (f"📘 الصفحة: {'✅ مربوطة' if fb_on() else '❌ ما مربوطاش'}\n"
+            f"💬 جواب Messenger أوتوماتيكي: {'✅' if s['auto_messages'] else '❌'}\n"
+            f"🗨️ جواب الكومونطيرات: {'✅' if s['auto_comments'] else '❌'}\n"
+            f"ℹ️ المعلومات اللي كيجاوب منها:\n{s['info'] or '(خاويين: زيد الأوقات، العنوان، التيليفون، المنيو...)'}")
+
+
+FB_SETTINGS_TOOL = {
+    "name": "facebook_settings",
+    "description": ("إعدادات صفحة الفيسبوك: تشعل/تطفي الجواب الأوتوماتيكي (auto_messages, auto_comments)، "
+                    "وتزيد المعلومات اللي البوت كيجاوب منها الكليان (info: الأوقات، العنوان، التيليفون، المنيو، الأثمنة، الريزيرفاسيون). "
+                    "replace_info=true باش تبدل كلشي. بلا حتى حاجة كيعرض الإعدادات."),
+    "input_schema": {"type": "object", "properties": {
+        "auto_messages": {"type": "boolean"}, "auto_comments": {"type": "boolean"},
+        "info": {"type": "string"}, "replace_info": {"type": "boolean"}}},
+}
+
+
+def fb_answer(kind, text, name=""):
+    """جواب الكليان من المعلومات ديال الصفحة غير. None = خاص بنادم يجاوب."""
+    info = fb_settings()["info"]
+    r = claude.messages.create(model=CHAT_MODEL, max_tokens=400, system=(
+        "نتا كتجاوب باسم صفحة فيسبوك ديال مطعم، على " + ("ميساج فـ Messenger" if kind == "message" else "كومونطير تحت بوست")
+        + ". جاوب بنفس اللغة ديال الكليان (دارجة، فرنسية، عربية...)، قصير، دريف ومرحب.\n"
+        "جاوب غير من هاد المعلومات، وما تخترع والو (لا أثمنة، لا أوقات، لا وعود):\n" + (info or "(ما كاين حتى معلومة)")
+        + "\n\nإلا السؤال ما عندوش الجواب فالمعلومات، ولا شكاية، ولا طلب خاص (ريزيرفاسيون، مشكل، فلوس)، "
+        "جاوب غير بـ: HUMAN\nإلا كان كومونطير عادي (مزيان، شكرا، إيموجي)، جاوب بشكر قصير."),
+        messages=[{"role": "user", "content": f"{name}: {text}" if name else text}])
+    out = "".join(b.text for b in r.content if b.type == "text").strip()
+    return None if not out or out.startswith("HUMAN") else out
+
+
+def notify_admins(text):
+    for sub in report_settings()["subs"]:
+        ch = chat_from_sub(sub)
+        if ch:
+            try:
+                getattr(ch, "native_text", ch.text)(text)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def fb_handle_message(ev):
+    psid = ev.get("sender", {}).get("id")
+    text = (ev.get("message") or {}).get("text") or ""
+    if not psid or psid == FB_PAGE_ID or (ev.get("message") or {}).get("is_echo") or not text:
+        return
+    if not fb_settings()["auto_messages"]:
+        notify_admins(f"💬 ميساج جديد فالصفحة: {text[:300]}")
+        return
+    ans = fb_answer("message", text)
+    if ans is None:
+        ans = "شكرا على الميساج ديالك 🙏 غادي يجاوبك واحد من الفريق ديالنا قريب."
+        notify_admins(f"💬 كليان فـ Messenger محتاج جواب ديالك:\n«{text[:400]}»")
+    fb_api("POST", "me/messages", json={"recipient": {"id": psid}, "messaging_type": "RESPONSE",
+                                         "message": {"text": ans[:1900]}})
+
+
+def fb_handle_comment(v):
+    if v.get("item") != "comment" or v.get("verb") != "add":
+        return
+    frm = v.get("from") or {}
+    if frm.get("id") == FB_PAGE_ID or not v.get("message"):
+        return
+    if not fb_settings()["auto_comments"]:
+        return
+    ans = fb_answer("comment", v["message"], frm.get("name", ""))
+    if ans is None:
+        notify_admins(f"🗨️ كومونطير محتاج جواب ديالك ({frm.get('name', '')}):\n«{v['message'][:400]}»")
+        return
+    fb_api("POST", f"{v['comment_id']}/comments", data={"message": ans[:1500]})
+
+
+@app.get("/fb")
+def fb_verify():
+    if FB_VERIFY_TOKEN and request.args.get("hub.verify_token") == FB_VERIFY_TOKEN:
+        return request.args.get("hub.challenge", ""), 200
+    return "forbidden", 403
+
+
+@app.post("/fb")
+def fb_incoming():
+    raw = request.get_data()
+    if FB_APP_SECRET:
+        want = "sha256=" + hmac.new(FB_APP_SECRET.encode(), raw, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(want, request.headers.get("X-Hub-Signature-256", "")):
+            log_event("fb REJECTED (signature)")
+            return "forbidden", 403
+    body = json.loads(raw or b"{}")
+    for e in body.get("entry", []):
+        for ev in e.get("messaging", []):
+            mid = (ev.get("message") or {}).get("mid", "")
+            with _lock:
+                if mid and mid in _seen_ids:
+                    continue
+                _seen_ids.add(mid)
+            threading.Thread(target=lambda ev=ev: _fb_safe(fb_handle_message, ev), daemon=True).start()
+        for c in e.get("changes", []):
+            if c.get("field") == "feed":
+                cid = (c.get("value") or {}).get("comment_id", "")
+                with _lock:
+                    if cid and cid in _seen_ids:
+                        continue
+                    _seen_ids.add(cid)
+                threading.Thread(target=lambda v=c.get("value") or {}: _fb_safe(fb_handle_comment, v), daemon=True).start()
+    return "ok", 200
+
+
+def _fb_safe(fn, arg):
+    try:
+        fn(arg)
+    except Exception:  # noqa: BLE001
+        app.logger.exception("fb")
+
+
+@app.get("/fb/setup")
+@admin_only
+def fb_setup():
+    """كيشترك الصفحة فالويبهوك (messages + feed)."""
+    if not fb_on():
+        return "ناقص FB_PAGE_ID و FB_PAGE_TOKEN فـ Render", 400
+    try:
+        r = fb_api("POST", f"{FB_PAGE_ID}/subscribed_apps",
+                   params={"subscribed_fields": "messages,feed"})
+        me = fb_api("GET", FB_PAGE_ID, params={"fields": "name,fan_count"})
+        return {"subscribe": r, "page": me}
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)}, 500
+
+
 def dash_link():
     return f"{PUBLIC_URL}/dash?key={ADMIN_KEY}" if ADMIN_KEY else "(ناقص ADMIN_KEY فـ Render)"
 
@@ -3457,4 +3673,5 @@ if __name__ == "__main__":
 
 CHAT_TOOLS = [DELETE_TOOL, RULE_TOOL, LESSON_TOOL, FIX_INVENTORY_TOOL, TRANSFER_TOOL, MANAGE_TRANSFERS_TOOL, MIN_TOOL, CONSUMPTION_TOOL,
               READ_EXCEL_TOOL, EDIT_EXCEL_TOOL, UNDO_EXCEL_TOOL, IMAGE_TOOL,
-              VALUE_TOOL, LOSS_TOOL, ORDER_TOOL, REPORT_TOOL, SEND_FILE_TOOL, EXPIRY_TOOL]
+              VALUE_TOOL, LOSS_TOOL, ORDER_TOOL, REPORT_TOOL, SEND_FILE_TOOL, EXPIRY_TOOL,
+              FB_POST_TOOL, FB_SETTINGS_TOOL]
