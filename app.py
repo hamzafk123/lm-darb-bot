@@ -1060,6 +1060,11 @@ def rules_block():
     if rules:
         out += ("\n\nقواعد خاصة علمهم ليك المستعمل (طبقهم ديما، وهوما أولى من أي حاجة أخرى):\n"
                 + "\n".join(f"{i}. {r}" for i, r in enumerate(rules, 1)) + "\n")
+    sticks = kv("sticks", []) or []
+    if sticks:
+        out += ("\n\n🔴 أخطاء خطيرة كليتي عليهم العصا من المستعمل. هادو أولى قاعدة عندك، "
+                "ما تعاود حتى وحدة فيهم أبدا:\n"
+                + "\n".join(f"- {x['rule']}" for x in sticks[-40:]) + "\n")
     if lessons:
         out += ("\nدروس تعلمتيهم من أخطاء فاتت (ما تعاودش نفس الغلطة):\n"
                 + "\n".join(f"- {x['lesson']}" for x in lessons[-40:]) + "\n")
@@ -1866,8 +1871,50 @@ def stores_context(ch):
     return "\n\n=== المحلات المسجلين ===\n" + ("\n".join(f"{n}: {p}" for n, p in stores.items()) or "(حتى واحد)")
 
 
+STICK_CMDS = ("/3sa", "/عصا", "عصا", "/asa", "/stick")
+
+
+def stick(ch, complaint):
+    """العصا 🪵: المستعمل كيعاقب البوت على غلطة. كتولي قاعدة صارمة دايمة."""
+    sticks = list(kv("sticks", []) or [])
+    if not complaint:
+        if not sticks:
+            return "🪵 ما كليت حتى عصا حتى لدابا 😇\nكتب: /عصا وشنو الغلطة."
+        return (f"🪵 كليت العصا {len(sticks)} ديال المرات:\n"
+                + "\n".join(f"{i}. {x['rule']} ({x['date']})" for i, x in enumerate(sticks, 1))
+                + "\n\nباش تحيد وحدة: /عصا حيد <الرقم>")
+    m = re.match(r"(حيد|remove)\s+(\d+)", complaint)
+    if m:
+        i = int(m.group(2)) - 1
+        if 0 <= i < len(sticks):
+            x = sticks.pop(i)
+            kv_put("sticks", sticks)
+            return f"✅ تحيدات: {x['rule']}"
+        return "رقم غالط."
+    hist = "\n".join(f"{m['role']}: {str(m['content'])[:300]}" for m in get_history(ch.key)[-6:])
+    try:
+        r = claude.messages.create(model=CHAT_MODEL, max_tokens=300, messages=[{"role": "user", "content": (
+            "المستعمل عاقب البوت ديال الستوك على غلطة. هادي الهضرة الأخيرة:\n" + hist
+            + f"\n\nالشكوى ديالو: {complaint}\n\n"
+            "كتب قاعدة وحدة صارمة وقصيرة بالدارجة (جملة وحدة، بصيغة الأمر للبوت) باش ما يعاودش هاد الغلطة أبدا. "
+            "غير القاعدة، بلا حتى كلام آخر.")}])
+        rule = "".join(b.text for b in r.content if b.type == "text").strip() or complaint
+    except Exception:  # noqa: BLE001
+        rule = complaint
+    sticks.append({"rule": rule, "complaint": complaint, "date": f"{datetime.now():%d/%m/%Y}"})
+    kv_put("sticks", sticks[-60:])
+    remember(ch.key, "user", f"[🪵 عصا] {complaint}")
+    remember(ch.key, "assistant", f"سمح ليا. القاعدة الجديدة: {rule}")
+    return (f"🪵 آخ! سمح ليا، كليتها وتستاهلها.\n\n📌 القاعدة الجديدة (أولى من كلشي):\n{rule}\n\n"
+            f"هادي العصا رقم {len(sticks)}. ما نعاودهاش 🙏")
+
+
 def on_chat(ch, text):
     cmd = text.strip().split()[0].split("@")[0].lower() if text.strip() else ""
+    if cmd in STICK_CMDS:
+        complaint = text.strip()[len(text.strip().split()[0]):].strip()
+        getattr(ch, "native_text", ch.text)(stick(ch, complaint))
+        return
     if cmd in LANG_CMDS:
         if ch.key[2:] not in LANG_ADMINS:
             getattr(ch, "native_text", ch.text)("⛔ غير الأدمين اللي يقدر يبدل اللغة.")
