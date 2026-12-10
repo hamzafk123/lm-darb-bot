@@ -358,67 +358,6 @@ def tg_write_state(chat_id, state):
         "chat_id": chat_id, "message_id": m["result"]["message_id"], "disable_notification": True}, timeout=30)
 
 
-# ---------- المحلات (البوانات ديال LM اللي كيتسالونا) ----------
-_stores = {}  # key -> {name: phone}
-
-
-def get_stores(ch):
-    if db.enabled():  # المحلات مشتركين بين تيليغرام وواتساب
-        if "db" not in _stores:
-            _stores["db"] = db.kv_get("stores", {}) or {}
-        return _stores["db"]
-    chat_id = getattr(ch, "chat_id", None)
-    if ch.key not in _stores and chat_id:
-        _stores[ch.key] = tg_get_state(chat_id).get("stores", {})
-    return _stores.setdefault(ch.key, {})
-
-
-def set_stores(ch, stores):
-    if db.enabled():
-        _stores["db"] = stores
-        db.kv_set("stores", stores)
-        return
-    _stores[ch.key] = stores
-    chat_id = getattr(ch, "chat_id", None)
-    if chat_id:
-        with _state_lock:
-            state = tg_get_state(chat_id)
-            state["stores"] = stores
-            if not stores:
-                state.pop("stores")
-            tg_write_state(chat_id, state)
-
-
-def store_tool(ch, inp):
-    stores = dict(get_stores(ch))
-    name = (inp.get("name") or "").strip()
-    if inp.get("action") == "remove":
-        hit = [n for n in stores if norm(n) == norm(name)]
-        for n in hit:
-            stores.pop(n)
-        set_stores(ch, stores)
-        return f"تحيد: {', '.join(hit) or 'ما لقيتوش'}"
-    phone = norm_phone(inp.get("phone", ""))
-    if not name or len(phone) < 9:
-        return "خاص السمية والرقم"
-    stores[name] = phone
-    set_stores(ch, stores)
-    return f"تزاد: {name} = {phone}"
-
-
-def wa_link(phone, text):
-    from urllib.parse import quote
-    return f"https://wa.me/{phone}?text={quote(text)}"
-
-
-def match_store(name, stores):
-    n = norm(name)
-    for s_name in stores:
-        if norm(s_name) == n or norm(s_name) in n or n in norm(s_name):
-            return s_name
-    return None
-
-
 KIND_PATHS = {"inv": INV_PATH, "transferts": TRANSFERS_PATH, "entrees": ENTREES_PATH, "dernier": LAST_PATH}
 
 
@@ -822,13 +761,7 @@ def process_inventory(img_bytes, mime, store_names=()):
     if photo.get("unmatched"):
         lines.append("\n🔎 سلعة ما لقيتهاش فالفيشي: " + "، ".join(photo["unmatched"]))
     # شكون كيتسالنا السلعة اللي سالات فالرف (المحسوبة 0 فالورقة، قبل ما نزيدو الترانسفيرات)
-    empty = {n for n, v in counts.items() if not v}
     owed = {}
-    for ln in tlines:
-        q = to_num(ln.get("qty"))
-        if ln.get("inv_name") in empty and ln.get("store") and q:
-            owed.setdefault(ln["store"], {}).setdefault(ln.get("item") or ln["inv_name"], 0)
-            owed[ln["store"]][ln.get("item") or ln["inv_name"]] += q
     record = [(n, counts.get(n), added.get(n, 0), counts.get(n, 0) + added.get(n, 0))
               for n in row_of if n in counts or n in added]
     return out.getvalue(), "\n".join(lines), owed, record
@@ -951,26 +884,6 @@ def on_inventory_image(ch, data, mime):
     ch.text(summary)
     remember(ch.key, "user", "[صيفطت تصويرة ديال ورقة الإنفونتير]")
     remember(ch.key, "assistant", summary)
-
-
-def send_requests(ch, owed, stores):
-    """ملي كتسالي شي سلعة، كنوجدو ميساج واتساب لكل محل كيتسالنا منها."""
-    missing = []
-    for store, items in owed.items():
-        s_name = match_store(store, stores)
-        lst = "\n".join(f"- {it}: {fmt(q)}" for it, q in items.items())
-        if not s_name:
-            missing.append(f"{store}:\n{lst}")
-            continue
-        text = ("السلام عليكم، معاكم LM DARB 👋\n"
-                f"سالات عندنا هاد السلعة اللي كتسالونا:\n{lst}\n"
-                "عافاكم رجعوها لينا فأقرب وقت. شكرا 🙏")
-        ch.button(f"📤 {s_name} كيتسالنا هاد السلعة اللي سالات:\n{lst}",
-                  f"📲 صيفط لـ {s_name} فواتساب", wa_link(stores[s_name], text))
-        remember(ch.key, "assistant", f"[وجدت طلب لـ {s_name}: {lst}]")
-    if missing:
-        ch.text("⚠️ هاد المحلات كيتسالونا سلعة سالات، ولكن ما عنديش الرقم ديالهم:\n\n"
-                + "\n\n".join(missing) + "\n\nعطيني الرقم: «زيد رقم <المحل> 06...»")
 
 
 # ---------- الهضرة مع البوت ----------
@@ -1766,17 +1679,6 @@ CHAT_SYSTEM = (
 )
 
 
-STORE_TOOL = {
-    "name": "manage_store",
-    "description": ("يزيد ولا يبدّل (add) ولا يحيد (remove) الرقم ديال شي محل/بوان ديال LM اللي كنسلّفوه السلعة، "
-                    "باش البوت يوجد ليه ميساج واتساب ملي تسالي السلعة اللي كيتسالنا."),
-    "input_schema": {"type": "object", "properties": {
-        "action": {"type": "string", "enum": ["add", "remove"]},
-        "name": {"type": "string", "description": "سمية المحل كيفما قالها المستعمل"},
-        "phone": {"type": "string", "description": "الرقم (06... ولا 212...)"}},
-        "required": ["action", "name"]},
-}
-
 DELETE_TOOL = {
     "name": "delete_data",
     "description": (
@@ -1872,11 +1774,6 @@ def run_tool(ch, name, inp):  # noqa: C901
         app.logger.exception("tool")
         return f"غلطة: {e}"
     return "ما عرفتش هاد الأداة."
-
-
-def stores_context(ch):
-    stores = get_stores(ch)
-    return "\n\n=== المحلات المسجلين ===\n" + ("\n".join(f"{n}: {p}" for n, p in stores.items()) or "(حتى واحد)")
 
 
 STICK_CMDS = ("/3sa", "/عصا", "عصا", "/asa", "/stick")
@@ -1978,6 +1875,8 @@ def _on_chat(ch, text):
             app.logger.exception("nemotron")
             _speed[ch.key] = f"Nemotron طاح ({str(e)[:200]})، جاوب Claude بلاصتو"
             reply = None
+            if getattr(ch, "tools_ran", False):
+                reply = "⚠️ الخدمة تدارت، ولكن وقع مشكل فالجواب. سولني «شنو درتي؟» إلا بغيتي تتأكد."
         if reply is not None:
             if ch.key in _history:
                 remember(ch.key, "assistant", reply)
@@ -2053,6 +1952,7 @@ def nemotron_chat(ch, messages, system_text):
                 args = {}
             ch.typing()
             t2 = time.time()
+            ch.tools_ran = True  # إلا طاح Nemotron من بعد، ما نعاودوش الأدوات بـ Claude (نشر جوج مرات...)
             msgs.append({"role": "tool", "tool_call_id": c["id"],
                          "content": _tool_text(run_tool(ch, c["function"]["name"], args))})
             steps.append(f"{c['function']['name']} {time.time() - t2:.1f}s")
@@ -2833,7 +2733,8 @@ def health():
                  + ("" if ALLOWED_TELEGRAM_IDS or not TELEGRAM_TOKEN else " (ناقص ALLOWED_TELEGRAM_IDS)"))
     wa_missing = [k for k, v in {"WHATSAPP_TOKEN": WHATSAPP_TOKEN, "PHONE_NUMBER_ID": PHONE_NUMBER_ID,
                                   "VERIFY_TOKEN": VERIFY_TOKEN}.items() if not v]
-    lines.append("WhatsApp: " + ("✅" if not wa_missing else "❌ ناقصين " + ", ".join(wa_missing)))
+    if len(wa_missing) < 3:  # Meta مباشرة: غير إلا كان شي واحد مدخّل
+        lines.append("WhatsApp (Meta): " + ("✅" if not wa_missing else "❌ ناقصين " + ", ".join(wa_missing)))
     lines.append("WhatsApp (Bird): " + ("✅" if BIRD_API_KEY and BIRD_FROM and bird_secret() else
                  "❌ ناقص " + ", ".join(k for k, v in {"BIRD_API_KEY": BIRD_API_KEY, "BIRD_FROM": BIRD_FROM,
                                                      "webhook (/bird/setup)": bird_secret()}.items() if not v)))
