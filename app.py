@@ -708,29 +708,13 @@ def process_inventory(img_bytes, mime, store_names=()):
     names = [n for _, n in products]
     row_of = {n: r for r, n in products}
 
+    # القاعدة: STOCK PHYSIQUE = غير اللي مكتوب فالورقة + اللي ففيشي الترانسفيرات. والو آخر.
     prev = {}
-    try:
-        invs = _inventories()
-        prev = invs[-1][1] if invs else {}
-    except Exception:  # noqa: BLE001
-        pass
-    photo = read_count_photo(img_bytes, mime, names, prev)
+    photo = read_count_photo(img_bytes, mime, names)
     counts = {k: to_num(v) or 0 for k, v in photo.get("counts", {}).items() if k in row_of}
-    # قراية ثانية للسطور اللي طاحو (بحال PAPILLON = 7 اللي ما تقراش)
-    missing = [n for n in names if n not in counts]
-    if missing:
-        try:
-            again = recheck_rows(img_bytes, mime, missing[:60])
-            for k, v in (again.get("counts") or {}).items():
-                if k in row_of and k not in counts and to_num(v) is not None:
-                    counts[k] = to_num(v)
-                    if to_num(v):
-                        photo.setdefault("check", {})[k] = "قريتها فالمرة الثانية، تأكد منها"
-        except Exception:  # noqa: BLE001
-            app.logger.exception("recheck_rows")
     still_missing = [n for n in names if n not in counts]
 
-    # الترانسفيرات: الجمع كيتدار هنا فالكود
+    # الترانسفيرات: غير من فيشي Suivi transferts
     added = {}
     tlines = read_transfers(names, list(store_names))
     for ln in tlines:
@@ -738,10 +722,15 @@ def process_inventory(img_bytes, mime, store_names=()):
         q = to_num(ln.get("qty"))
         if inv in row_of and q:
             added[inv] = added.get(inv, 0) + q * (to_num(ln.get("multiplier")) or 1)
-    for inv, q in transfers_net().items():  # الترانسفيرات المسجلين بالهضرة
-        inv = match_name(inv, list(row_of)) or inv
-        if inv in row_of:
-            added[inv] = added.get(inv, 0) + q
+
+    # نمسحو STOCK PHYSIQUE القديم (الموديل يقدر يكون فيه أرقام ديال إنفونتير فات) + اللون والتعليقات
+    from openpyxl.styles import PatternFill as _PF
+    for r in row_of.values():
+        c = ws.cell(r, lay["physique"])
+        if not (isinstance(c.value, str) and c.value.startswith("=")):
+            c.value = None
+        c.fill = _PF(fill_type=None)
+        c.comment = None
 
     filled = 0
     for n, r in row_of.items():
@@ -764,9 +753,6 @@ def process_inventory(img_bytes, mime, store_names=()):
                 e = phys - theo
                 if abs(e) >= 1 or (theo and abs(e) / abs(theo) > 0.05):
                     ecarts.append((n, e, theo))
-                ec = ws.cell(r, lay["ecart"]) if "ecart" in lay else None
-                if ec is not None and not (isinstance(ec.value, str) and ec.value.startswith("=")):
-                    ec.value = e
     ecarts.sort(key=lambda x: x[1])
 
     # الخانات اللي فيها شك: صفرا + تعليق، باش يصححهم المستعمل من بعد
@@ -778,8 +764,6 @@ def process_inventory(img_bytes, mime, store_names=()):
         doubt[n] = why
     for n in photo.get("unclear") or []:
         doubt.setdefault(n, "الرقم ما بانش مزيان فالورقة")
-    for n in still_missing:
-        doubt.setdefault(n, "ما لقيتش هاد السطر فالورقة، خليتو خاوي")
     marked = []
     for n, why in doubt.items():
         r = row_of.get(n) or row_of.get(match_name(n, list(row_of)) or "")
