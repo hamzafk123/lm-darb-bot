@@ -709,13 +709,7 @@ def process_inventory(img_bytes, mime, store_names=()):
         if not r:
             continue
         c = ws.cell(r, lay["physique"])
-        c.fill = yellow
-        # الخانات اللي فيها 0 كيبقاو صفرين بلا تعليق
-        if to_num(c.value) not in (None, 0):
-            try:
-                c.comment = Comment(f"⚠️ {why}", "LM DARB bot")
-            except Exception:  # noqa: BLE001
-                pass
+        c.fill = yellow  # غير اللون الصفر، بلا تعليق فالخانة
         marked.append(n)
 
     # التاريخ: من الورقة، ولا اليوم
