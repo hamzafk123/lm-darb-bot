@@ -710,10 +710,12 @@ def process_inventory(img_bytes, mime, store_names=()):
             continue
         c = ws.cell(r, lay["physique"])
         c.fill = yellow
-        try:
-            c.comment = Comment(f"⚠️ {why}", "LM DARB bot")
-        except Exception:  # noqa: BLE001
-            pass
+        # الخانات اللي فيها 0 كيبقاو صفرين بلا تعليق
+        if to_num(c.value) not in (None, 0):
+            try:
+                c.comment = Comment(f"⚠️ {why}", "LM DARB bot")
+            except Exception:  # noqa: BLE001
+                pass
         marked.append(n)
 
     # التاريخ: من الورقة، ولا اليوم
