@@ -103,3 +103,43 @@ def kv_set(k, v):
 
 def kv_del(k):
     _exec("DELETE FROM kv WHERE k = ?", (k,))
+
+
+# ---------- المسح ديال الداتا القديمة ديال المطعم (الستوك والإنفونتير) ----------
+OLD_TABLES = ("inventory_lines", "inventories", "files")
+KEEP_KEYS = ("bird_whsec", "orders_open", "wipe_pending")  # السر ديال Bird خاصو يبقى، والباقي ديال المتجر
+KEEP_PREFIXES = ("bm_", "shop_", "order:", "dl:")
+
+
+def _table_exists(name):
+    if _kind == "pg":
+        rows = _exec("SELECT to_regclass(?)", (f"public.{name}",), fetch=True)
+        return bool(rows and rows[0][0])
+    rows = _exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", (name,), fetch=True)
+    return bool(rows)
+
+
+def old_keys():
+    keys = [r[0] for r in (_exec("SELECT k FROM kv", fetch=True) or [])]
+    return sorted(k for k in keys if k not in KEEP_KEYS and not k.startswith(KEEP_PREFIXES))
+
+
+def stock_summary():
+    """شنو غادي يتمسح: عدد السطور فكل جدول قديم، والمفاتيح القديمة فـ kv."""
+    _connect()
+    tables = {}
+    for t in OLD_TABLES:
+        if _table_exists(t):
+            tables[t] = _exec(f"SELECT COUNT(*) FROM {t}", fetch=True)[0][0]
+    return {"tables": tables, "keys": old_keys()}
+
+
+def wipe_stock():
+    """كيمسح نهائيا الجداول ديال الإنفونتير والفيشيات، وكاع المفاتيح القديمة. كيخلي المتجر وBird."""
+    before = stock_summary()
+    for t in OLD_TABLES:
+        if t in before["tables"]:
+            _exec(f"DROP TABLE {t}")
+    for k in before["keys"]:
+        kv_del(k)
+    return before

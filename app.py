@@ -531,8 +531,52 @@ bm_skill.configure(kv=kv, kv_put=kv_put, claude=claude, log=log_event, transcrib
                    notify_team=bm_notify_team, send_to_client=bm_send_to_client)
 shop.configure(public_url=PUBLIC_URL, log=log_event)
 
-ADMIN_HELP = bm_skill.ADMIN_HELP + "\n\n" + shop.SHOP_HELP
+ADMIN_HELP = (bm_skill.ADMIN_HELP + "\n\n" + shop.SHOP_HELP
+              + "\n\n🗑️ /wipe_stock — مسح الداتا القديمة ديال الإنفونتير من Neon")
 BOT_WA = re.sub(r"\D", "", BIRD_FROM or "")
+
+
+# ---------- المسح ديال الداتا القديمة ديال المطعم (أدمين فقط، بجوج خطوات) ----------
+WIPE_WINDOW = 10 * 60
+
+
+def wipe_command(ch, text):
+    """/wipe_stock كيوري شنو غادي يتمسح، و /wipe_stock_yes (فـ 10 دقايق) كيمسح نهائيا."""
+    cmd = (text or "").strip().split()[0].split("@")[0].lower() if (text or "").strip() else ""
+    if cmd not in ("/wipe_stock", "/wipe_stock_yes"):
+        return False
+    if not db.enabled():
+        ch.text("ما كاينش DATABASE_URL: ما كاينة حتى داتا بيز نمسحو.")
+        return True
+    try:
+        if cmd == "/wipe_stock":
+            s = db.stock_summary()
+            if not s["tables"] and not s["keys"]:
+                ch.text("✅ ما بقات حتى داتا ديال الإنفونتير فـ Neon.")
+                return True
+            kv_put("wipe_pending", time.time())
+            tables = "\n".join(f"• {t}: {n} سطر" for t, n in s["tables"].items()) or "• ما كاين حتى جدول"
+            keys = "، ".join(s["keys"][:40]) + (" …" if len(s["keys"]) > 40 else "")
+            ch.text("🗑️ هادشي غادي يتمسح نهائيا من Neon (ما كيرجعش):\n" + tables
+                    + f"\n• {len(s['keys'])} مفتاح قديم: {keys or '—'}\n\n"
+                    "كيبقاو: الطلبات، الكليان، الروابط، والسر ديال Bird.\n"
+                    "باش تأكد، صيفط فـ 10 دقايق: /wipe_stock_yes")
+            return True
+        if time.time() - float(kv("wipe_pending", 0) or 0) > WIPE_WINDOW:
+            ch.text("صيفط /wipe_stock هو الأول باش تشوف شنو غادي يتمسح.")
+            return True
+        done = db.wipe_stock()
+        kv_put("wipe_pending", 0)
+        for k in done["keys"]:
+            _mem.pop(k, None)
+        log_event(f"wipe_stock {done['tables']} keys={len(done['keys'])}")
+        ch.text("✅ تمسحات الداتا ديال الإنفونتير من Neon:\n"
+                + ("\n".join(f"• {t}: {n} سطر (والجدول تحيد)" for t, n in done["tables"].items()) or "• ما كان حتى جدول")
+                + f"\n• {len(done['keys'])} مفتاح قديم")
+    except Exception as e:  # noqa: BLE001
+        app.logger.exception("wipe")
+        ch.text(f"❌ ما قدرتش نمسح: {str(e)[:200]}")
+    return True
 
 
 def handle_message(msg, chat_cls=None, dl=None):
@@ -548,6 +592,8 @@ def handle_message(msg, chat_cls=None, dl=None):
     admin = bool({norm_phone(phone) if phone else "", bsuid} & BM_ADMINS)
     wa_ids = [f"wa:{norm_phone(phone)}" if phone else "", f"wa:{bsuid}" if bsuid else ""]
     ch = chat_cls(sender)
+    if admin and msg.get("type") == "text" and wipe_command(ch, (msg.get("text") or {}).get("body", "")):
+        return
     if bm_route(ch, wa_ids, admin, bm_input_wa(msg, dl), admin=admin):
         return
     if admin:
@@ -562,6 +608,8 @@ def handle_telegram(msg):
     user_id = str(msg.get("from", {}).get("id", ""))
     ch = TelegramChat(chat_id)
     admin = user_id in BM_ADMINS
+    if admin and wipe_command(ch, msg.get("text", "")):
+        return
     if bm_route(ch, [f"tg:{user_id}"] if user_id else [], admin, bm_input_tg(msg), admin=admin):
         return
     try:

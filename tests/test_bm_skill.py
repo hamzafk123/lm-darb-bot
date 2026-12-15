@@ -552,3 +552,44 @@ def test_no_stock_features_left():
     src = open(os.path.join(os.path.dirname(app.__file__), "app.py")).read()
     for gone in ("process_inventory", "openpyxl", "consumption", "fb_post", "nemotron", "/dash", "/agent/ask"):
         assert gone not in src, gone
+
+
+# ---------- المسح ديال الداتا القديمة (Neon) ----------
+def test_wipe_stock_two_steps(env, monkeypatch, tmp_path):
+    import db
+    import sqlite3
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.executescript("""
+        CREATE TABLE files (scope TEXT, kind TEXT, name TEXT, data BLOB, updated TEXT);
+        CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT, updated TEXT);
+        CREATE TABLE inventories (id INTEGER PRIMARY KEY, scope TEXT, inv_date TEXT, created TEXT, summary TEXT);
+        CREATE TABLE inventory_lines (inventory_id INTEGER, item TEXT, counted REAL, transfers REAL, physique REAL);
+        INSERT INTO files VALUES ('lmdarb','inv','INV.xlsx',x'00','now');
+        INSERT INTO inventories (scope, inv_date) VALUES ('lmdarb','2026-12-01'), ('lmdarb','2026-12-02');
+        INSERT INTO inventory_lines VALUES (1,'POLLO',137,0,137), (1,'PATON PIZZA',20,0,20), (2,'POLLO',120,0,120);
+        INSERT INTO kv VALUES ('rules','[]','n'), ('prices','{}','n'), ('hadra:tg111','[]','n'), ('lang:tg5','"fr"','n'),
+                              ('bird_whsec','"whsec_x"','n'), ('bm_clients','{}','n'), ('order:RB-AAAA11','{}','n'),
+                              ('dl:tok123456789','{}','n'), ('orders_open','[]','n'), ('shop_files','{}','n');
+    """)
+    con.commit()
+    con.close()
+    monkeypatch.setattr(db, "DATABASE_URL", f"sqlite:///{path}")
+    monkeypatch.setattr(db, "_conn", None)
+    monkeypatch.setattr(app, "_mem", {})
+    tg(222, "/wipe_stock")  # ماشي أدمين: ما كيمسح والو
+    tg(111, "/wipe_stock_yes")  # بلا الخطوة الأولى: ما كيمسح والو
+    assert "هو الأول" in last_text(env, 111)
+    assert db.stock_summary()["tables"] == {"inventory_lines": 3, "inventories": 2, "files": 1}
+    tg(111, "/wipe_stock")
+    preview = last_text(env, 111)
+    assert "inventory_lines: 3" in preview and "4 مفتاح" in preview and "/wipe_stock_yes" in preview
+    tg(111, "/wipe_stock_yes")
+    assert "تمسحات" in last_text(env, 111)
+    s = db.stock_summary()
+    assert s == {"tables": {}, "keys": []}
+    left = {r[0] for r in db._exec("SELECT k FROM kv", fetch=True)}
+    assert {"bird_whsec", "bm_clients", "order:RB-AAAA11", "dl:tok123456789", "orders_open", "shop_files"} <= left
+    assert not left & {"rules", "prices", "hadra:tg111", "lang:tg5"}
+    tg(111, "/wipe_stock")
+    assert "ما بقات حتى داتا" in last_text(env, 111)
