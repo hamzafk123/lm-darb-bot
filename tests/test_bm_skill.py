@@ -563,7 +563,7 @@ def test_telegram_is_gone(env, monkeypatch):
     src = open(os.path.join(os.path.dirname(app.__file__), "app.py")).read().lower()
     assert "telegram" not in src and "api.telegram.org" not in src
     monkeypatch.setattr(app, "BM_TEAM_IDS", ["tg:1028612318"])  # إعداد قديم فـ Render: كيتجاهل
-    assert app.bm_team_targets() == ["wa:212628595072"]
+    assert app.bm_team_targets() == ["wa:212708761238"]
 
 
 def test_no_stock_features_left():

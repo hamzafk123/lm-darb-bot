@@ -312,9 +312,9 @@ def kv_put(k, v):
 
 
 # الأدمين الافتراضي فواتساب إلا ما كانش BM_TEAM_IDS: النمرة اللي كيتوصل فيها بالطلبات.
-ADMIN_WA = [norm_phone(n) for n in re.split(r"[,;]+", os.environ.get("ADMIN_WA", "212628595072")) if n.strip()]
+ADMIN_WA = [norm_phone(n) for n in re.split(r"[,;]+", os.environ.get("ADMIN_WA", "212708761238")) if n.strip()]
 # حسابات واتساب ديال الأدمين اللي كيبانو بلا نمرة (BSUID بحال MA.123...): كيتعرفو كأدمين، والإشعارات كتمشي للنمرة.
-ADMIN_ALIASES = {x.strip() for x in re.split(r"[,;]+", os.environ.get("ADMIN_ALIASES", "MA.29238830109118776")) if x.strip()}
+ADMIN_ALIASES = {x.strip() for x in re.split(r"[,;]+", os.environ.get("ADMIN_ALIASES", "")) if x.strip()}
 
 
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
