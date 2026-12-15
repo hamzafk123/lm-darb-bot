@@ -2274,10 +2274,61 @@ def safely(ch, fn, *args):
 BM_HINT = ("\n\n🛟 شريتي The BM Recovery Blueprint؟ صيفط: /bm الكود ديالك" if bm_skill.BM_ENABLED else "")
 
 
-def bm_route(ch, ids, staff, inp):
+# الفريق ديال BM: كيتوصل بالكليان وكيجاوبهم. BM_TEAM_IDS = «tg:ID» ولا «wa:النمرة»، مفرقين بفاصلة.
+# إلا كان خاوي: الأدمين (LANG_ADMINS) فتيليغرام. خدامة الستوك ما كيتوصلو بوالو.
+BM_TEAM_IDS = [x.strip() for x in re.split(r"[,;]+", os.environ.get("BM_TEAM_IDS", "")) if x.strip()]
+
+
+def bm_team_targets():
+    if BM_TEAM_IDS:
+        return BM_TEAM_IDS
+    return [f"tg:{i}" for i in sorted(LANG_ADMINS)] if TELEGRAM_TOKEN else [f"wa:{i}" for i in sorted(LANG_ADMINS)]
+
+
+BM_ADMINS = {t.split(":", 1)[-1].lstrip("+") for t in bm_team_targets()}
+
+
+def _bm_chat_for(target):
+    kind, _, to = target.partition(":")
+    if not to:
+        kind, to = ("tg" if TELEGRAM_TOKEN else "wa"), kind
+    if kind == "tg":
+        return TelegramChat(int(to) if to.lstrip("-").isdigit() else to)
+    if BIRD_API_KEY:
+        return BirdChat("+" + to if to.isdigit() else to)
+    return WhatsAppChat(to.lstrip("+"))
+
+
+def bm_notify_team(text, media=None):
+    sent = 0
+    for t in bm_team_targets():
+        try:
+            ch = _bm_chat_for(t)
+            ch.text(text)
+            if media:
+                data, mime, fname = media
+                if (mime or "").startswith("image/") or data[:3] == b"\xff\xd8\xff" or data[:4] == b"\x89PNG":
+                    ch.photo(data, "📎 من الكليان")
+                else:
+                    ch.document(data, fname or "fichier.pdf")
+            sent += 1
+        except Exception:  # noqa: BLE001
+            app.logger.exception("bm notify")
+    if not sent:
+        raise RuntimeError("ما كاين حتى واحد فالفريق توصل بالإشعار")
+
+
+def bm_send_to_client(route, text):
+    cls = {"TelegramChat": TelegramChat, "WhatsAppChat": WhatsAppChat, "BirdChat": BirdChat}.get(route.get("cls"))
+    if not cls or not route.get("to"):
+        raise ValueError("route")
+    cls(route["to"]).text(text)
+
+
+def bm_route(ch, ids, staff, inp, admin=False):
     """True إلا الـ skill ديال BM هو اللي جاوب (كليان، كوموند /bm، ولا أدمين فوضع BM)."""
     try:
-        return bm_skill.handle(ch, [i for i in ids if i], staff, inp)
+        return bm_skill.handle(ch, [i for i in ids if i], staff, inp, admin=admin)
     except Exception as e:  # noqa: BLE001
         app.logger.exception("bm")
         log_event(f"bm error {type(e).__name__}: {str(e)[:150]}")
@@ -2335,7 +2386,8 @@ def handle_message(msg, chat_cls=None, dl=None):
     wa_ids = [f"wa:{norm_phone(phone)}" if phone else "", f"wa:{bsuid}" if bsuid else ""]
     explicit = bool({norm_phone(phone) if phone else "", bsuid} & ALLOWED_NUMBERS)
     staff = explicit or (not ALLOWED_NUMBERS and not bm_skill.is_client(wa_ids))
-    if bm_route(chat_cls(sender), wa_ids, staff, bm_input_wa(msg, dl)):
+    admin = staff and bool({norm_phone(phone) if phone else "", bsuid} & BM_ADMINS)
+    if bm_route(chat_cls(sender), wa_ids, staff, bm_input_wa(msg, dl), admin=admin):
         return
     if ALLOWED_NUMBERS and not explicit:
         log_event(f"wa REJECTED ...{sender[-4:]} (ماشي فـ ALLOWED_NUMBERS)")
@@ -2393,7 +2445,8 @@ def transcribe(data, filename="voice.ogg"):
     return (r.json().get("text") or "").strip()
 
 
-bm_skill.configure(kv=kv, kv_put=kv_put, claude=claude, log=log_event, transcribe=transcribe)
+bm_skill.configure(kv=kv, kv_put=kv_put, claude=claude, log=log_event, transcribe=transcribe,
+                   notify_team=bm_notify_team, send_to_client=bm_send_to_client)
 
 
 def on_voice(ch, data, filename="voice.ogg"):
@@ -2419,7 +2472,7 @@ def handle_telegram(msg):
     ch = TelegramChat(chat_id)
     staff = user_id in ALLOWED_TELEGRAM_IDS or str(chat_id) in ALLOWED_TELEGRAM_IDS
     # BM Recovery: الكليان ديال الميطود كيمشيو للـ skill بوحدو، وما كيوصلوش للستوك
-    if bm_route(ch, [f"tg:{user_id}"] if user_id else [], staff, bm_input_tg(msg)):
+    if bm_route(ch, [f"tg:{user_id}"] if user_id else [], staff, bm_input_tg(msg), admin=staff and user_id in BM_ADMINS):
         return
     if not staff:
         ch.text(f"⛔ ما عندكش الحق تستعمل هاد البوت.\nالـ ID ديالك: {user_id}\n"

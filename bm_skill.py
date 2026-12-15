@@ -9,6 +9,11 @@ BM Recovery skill: مساعد استرجاع حسابات Meta Business Manager 
       /bm_code [N]   يصاوب N كود جديد (كل كود كيتستعمل مرة وحدة)
       /bm_clients    يشوف الكليان المفعلين
       /bm_revoke ID  يحيد كليان
+      /bm_reply UID نص   يجاوب كليان (الفريق) — كيوصلو فنفس الشات ديال واتساب/تيليغرام
+      /bm_done UID       يرجع الكليان للمساعد الأوتوماتيكي
+      /bm_cases          الكليان اللي عند الفريق دابا
+  - الباك 2 (Premium): المساعد كيعاون، وإلا بغا الكليان الفريق يتكلف، كيدوز الملف للفريق (handoff_to_team):
+    الميساجات ديال الكليان كيوصلو للفريق، والفريق كيجاوب بـ /bm_reply.
   - الكود كيتقبل إلا كان:
       1) كود صاوبو /bm_code (مرة وحدة)،
       2) ولا واحد من BM_CODES فـ Render (كيتعاودو، مفرقين بفاصلة)،
@@ -38,7 +43,11 @@ PACK_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bm_pack")
 PACK_FILES = {
     "darija": "The-BM-Recovery-Blueprint-Darija.pdf",
     "english": "The-BM-Recovery-Blueprint-English.pdf",
+    "arabic": "The-BM-Recovery-Blueprint-Arabic.pdf",
+    "support": "Premium-Support-Guide-Arabic-English.pdf",
 }
+PACK_BOTH = ["english", "arabic"]  # الباك 2: الإنجليزية + العربية
+TEAM_ACK_EVERY = 30 * 60  # ثواني بين جوج تأكيدات «وصل للفريق»
 HISTORY_LEN = 16
 
 
@@ -50,14 +59,17 @@ ENV_CLIENT_IDS = _split_ids(os.environ.get("BM_CLIENT_IDS", ""))
 ENV_CODES = {c.strip().upper() for c in re.split(r"[,;\s]+", os.environ.get("BM_CODES", "")) if c.strip()}
 
 # كيتعمرو من app.py فـ configure()
-_ctx = {"kv": None, "kv_put": None, "claude": None, "log": None, "transcribe": None}
+_ctx = {"kv": None, "kv_put": None, "claude": None, "log": None, "transcribe": None,
+        "notify_team": None, "send_to_client": None}
 _locks = {}
 _locks_guard = threading.Lock()
 _store_lock = threading.Lock()  # الكودات والكليان: باش جوج ما يفعلوش نفس الكود فنفس اللحظة
 
 
-def configure(kv, kv_put, claude, log=None, transcribe=None):
-    _ctx.update(kv=kv, kv_put=kv_put, claude=claude, log=log, transcribe=transcribe)
+def configure(kv, kv_put, claude, log=None, transcribe=None, notify_team=None, send_to_client=None):
+    """notify_team(text, media=None): كيصيفط للفريق. send_to_client(route, text): كيصيفط للكليان."""
+    _ctx.update(kv=kv, kv_put=kv_put, claude=claude, log=log, transcribe=transcribe,
+                notify_team=notify_team, send_to_client=send_to_client)
 
 
 def _log(txt):
@@ -190,7 +202,9 @@ SYSTEM = """نتا «مساعد BM»، المساعد ديال الميطود Th
 3. عطيه الخطوات ديال الحالة ديالو بالترتيب، مختصرة وعملية. ذكرو بالأجل ديال 180 يوم إلا كان حساب شخصي موقوف.
 4. ملي يكون واجد يطلب المراجعة، كتب ليه الطلب بالإنجليزية من النموذج المناسب، معمّر بالمعلومات ديالو، وقول ليه فين يلصقو.
 5. ملي يعطيك IDs، تواريخ، السبب ولا الحالة، حفظهم بـ save_case باش تعقل عليهم المرة الجاية.
-6. إلا طلب الميطود/الـ PDF، صيفطو بـ send_pack. ما تقولش صيفطت شي حاجة بلا ما تستعمل الأداة.
+6. إلا طلب الميطود/الـ PDF، صيفطو بـ send_pack (both = الإنجليزية + العربية). ما تقولش صيفطت شي حاجة بلا ما تستعمل الأداة.
+7. الفريق (الباك 2): الكليان عندو الحق فريق بشري يتكلف بالملف ديالو (يحلل الحالة، يوجد الطلبات ورسائل الدعم وقائمة الوثائق، ويتابع معاه حتى القرار). اقترح الفريق ملي يطلبو، ولا ملي تكون الحالة صعيبة (Review completed، ما كايناش Request review، تهاك، تحقق واقف، ولا طعن ترفض). قبل ما تدوز الملف، تأكد بلي الكليان بغا الفريق، وجمع: الحساب، الـ ID، التاريخ، السبب، وشنو دار. من بعد عيط لـ handoff_to_team بملخص واضح، وقول ليه بلي واحد من الفريق غادي يجاوبو فنفس الشات.
+   الفريق ما كيدخلش للحساب ديال الكليان، ما كيطلبش كلمة السر ولا الكودات، وما يقدرش يضمن رفع الحظر: الكليان هو اللي كيكليكي Submit من الحساب ديالو.
 
 الأسلوب:
 - جاوب بنفس اللغة ديال الكليان (الدارجة افتراضيا، ولا English/Français/العربية إلا كتب بيها). خلي سميات البوطونات بالإنجليزية كيف كيبانو فـ Meta.
@@ -202,7 +216,9 @@ SEND_PACK_TOOL = {
     "name": "send_pack",
     "description": "يصيفط للكليان الـ PDF ديال الميطود The BM Recovery Blueprint. استعملو غير ملي يطلب الميطود ولا الـ PDF.",
     "input_schema": {"type": "object", "properties": {
-        "lang": {"type": "string", "enum": ["darija", "english", "both"]}}, "required": ["lang"]},
+        "lang": {"type": "string", "enum": ["english", "arabic", "darija", "support", "both"],
+                 "description": "both = الإنجليزية + العربية (الباك 2). support = دليل الدعم المميز."}},
+        "required": ["lang"]},
 }
 
 CASE_FIELDS = ["asset_type", "asset_id", "restricted_on", "reason", "status", "last_action", "notes"]
@@ -220,12 +236,22 @@ SAVE_CASE_TOOL = {
         "notes": {"type": "string"},
     }},
 }
-TOOLS = [SEND_PACK_TOOL, SAVE_CASE_TOOL]
+HANDOFF_TOOL = {
+    "name": "handoff_to_team",
+    "description": ("كيدوز الملف ديال الكليان للفريق البشري (الباك 2). استعملو غير ملي الكليان بغا الفريق يتكلف. "
+                    "من بعد، الميساجات ديالو كيمشيو للفريق نيشان."),
+    "input_schema": {"type": "object", "properties": {
+        "summary": {"type": "string", "description": "ملخص الحالة للفريق: الحساب، ID، التاريخ، السبب، شنو دار، شنو باغي"},
+        "priority": {"type": "string", "enum": ["normal", "urgent"],
+                     "description": "urgent: تهاك، ولا أجل 180 يوم قريب، ولا حملات واقفة"}},
+        "required": ["summary"]},
+}
+TOOLS = [SEND_PACK_TOOL, SAVE_CASE_TOOL, HANDOFF_TOOL]
 
-WELCOME = ("👋 مرحبا بيك فمساعد The BM Recovery Blueprint.\n\n"
+WELCOME = ("👋 مرحبا بيك فالدعم المميز ديال The BM Recovery Blueprint.\n\n"
            "قول ليا شنو وقع للحساب ديالك، ولا صيفط ليا سكرين ديال Business Support Home › Account status overview، "
-           "ونقولك الخطوة الجاية ونكتب معاك طلب المراجعة.\n\n"
-           "كوموندات: /pack (الميطود PDF)، /case (الملف ديالك)، /reset (هضرة جديدة).\n"
+           "ونقولك الخطوة الجاية ونكتب معاك طلب المراجعة. وإلا بغيتي الفريق ديالنا يتكلف بالملف ديالك، قول ليا «بغيت الفريق».\n\n"
+           "كوموندات: /pack (الدليل PDF)، /case (الملف ديالك)، /reset (هضرة جديدة).\n"
            "⚠️ عمرك تصيفط ليا ولا لشي واحد كلمة السر، كودات 2FA ولا تصويرة البطاقة.")
 
 
@@ -436,7 +462,7 @@ def _over_limit(uid):
 # الأدوات
 # =====================================================================
 def send_pack(ch, lang):
-    langs = ["darija", "english"] if lang == "both" else [lang if lang in PACK_FILES else "darija"]
+    langs = PACK_BOTH if lang == "both" else [lang if lang in PACK_FILES else "english"]
     sent = []
     for lg in langs:
         path = os.path.join(PACK_DIR, PACK_FILES[lg])
@@ -448,12 +474,67 @@ def send_pack(ch, lang):
     return ("تصيفط: " + ", ".join(sent)) if sent else "الـ PDF ما كاينش فالسيرفر."
 
 
+# ---------- الفريق ----------
+def in_team(uid):
+    return bool(_kv(f"bm_team:{uid}", False))
+
+
+def _notify(text, media=None):
+    fn = _ctx["notify_team"]
+    if not fn:
+        return False
+    try:
+        fn(text, media)
+        return True
+    except Exception as e:  # noqa: BLE001
+        _log(f"notify error {type(e).__name__}")
+        return False
+
+
+def _recent(uid, n=6):
+    return "\n".join(f"{'👤' if m['role'] == 'user' else '🤖'} {str(m['content'])[:300]}" for m in _history(uid)[-n:])
+
+
+def handoff(uid, summary, priority="normal"):
+    _kv_put(f"bm_team:{uid}", True)
+    case = get_case(uid)
+    case["status"] = "team"
+    case["updated"] = f"{date.today():%Y-%m-%d}"
+    _kv_put(f"bm_case:{uid}", case)
+    teams = _kv("bm_team_list", []) or []
+    if uid not in teams:
+        _kv_put("bm_team_list", list(teams) + [uid])
+    ok = _notify(("🚨 URGENT\n" if priority == "urgent" else "") + f"🛟 كليان جديد عند الفريق: {uid}\n\n"
+                 f"📝 {summary}\n\n📁 الملف:\n{case_text(uid)}\n\n💬 آخر الهضرة:\n{_recent(uid)}\n\n"
+                 f"جاوب: /bm_reply {uid} النص\nرجعو للمساعد: /bm_done {uid}")
+    _log(f"handoff {uid[-4:]} notified={ok}")
+    return "تدوز للفريق." + ("" if ok else " (تنبيه: الفريق ما توصلش بالإشعار، قول للكليان يتسنى شوية)")
+
+
+def _team_release(uid):
+    _kv_put(f"bm_team:{uid}", False)
+    _kv_put("bm_team_list", [u for u in (_kv("bm_team_list", []) or []) if u != uid])
+
+
+def _send_client(uid, text):
+    route = _kv(f"bm_route:{uid}", None)
+    fn = _ctx["send_to_client"]
+    if not route or not fn:
+        return False
+    fn(route, text)
+    return True
+
+
 def run_tool(ch, uid, name, inp):
     try:
         if name == "send_pack":
-            return send_pack(ch, (inp or {}).get("lang", "darija"))
+            return send_pack(ch, (inp or {}).get("lang", "both"))
         if name == "save_case":
             return save_case(uid, inp or {})
+        if name == "handoff_to_team":
+            if uid.startswith("staff:"):
+                return "وضع التجربة (أدمين): ما تدوز حتى حاجة للفريق."
+            return handoff(uid, (inp or {}).get("summary", ""), (inp or {}).get("priority", "normal"))
     except Exception as e:  # noqa: BLE001
         _log(f"tool {name} error {type(e).__name__}")
         return f"غلطة فالأداة: {type(e).__name__}"
@@ -542,7 +623,9 @@ def chat(ch, uid, text, media=None):
 ADMIN_HELP = ("🛟 BM Recovery (أدمين):\n"
               "/bm — دخل لوضع BM (جرب المساعد)\n/bm off — رجع للستوك\n"
               "/bm_code [عدد] — كودات جداد للكليان (كل كود مرة وحدة)\n"
-              "/bm_clients — الكليان المفعلين\n/bm_revoke ID — حيد كليان")
+              "/bm_clients — الكليان المفعلين\n/bm_revoke ID — حيد كليان\n"
+              "/bm_cases — الكليان اللي عند الفريق\n/bm_reply UID النص — جاوب كليان\n"
+              "/bm_done UID — رجع الكليان للمساعد")
 
 
 def _cmd(text):
@@ -553,11 +636,12 @@ def _cmd(text):
     return head.split("@")[0].lower(), rest.strip()
 
 
-def handle(ch, ids, staff, inp):
+def handle(ch, ids, staff, inp, admin=False):
     """
     ch: الشات (TelegramChat / WhatsAppChat / BirdChat)
     ids: الـ IDs ديال المرسل بالبادئة: «tg:ID» لتيليغرام، «wa:النمرة» و«wa:BSUID» لواتساب
     staff: واش من الناس اللي عندهم الحق فالبوت ديال الستوك
+    admin: واش من الفريق ديال BM (BM_TEAM_IDS، ولا LANG_ADMINS): غير هو اللي عندو كوموندات /bm_...
     inp: {"text": str, "media": callable -> (bytes, mime, filename), "voice": callable -> (bytes, filename)}
     كيرجع True إلا هاد الـ skill هو اللي جاوب.
     """
@@ -567,6 +651,8 @@ def handle(ch, ids, staff, inp):
     text = inp.get("text") or ""
     cmd, arg = _cmd(text)
 
+    if staff and not admin:
+        return False  # خدامة الستوك: البوت عادي، بلا كوموندات BM
     if staff:
         uid = "staff:" + (ids[0] if ids else ch.key)
         if cmd == "/bm_code":
@@ -580,6 +666,29 @@ def handle(ch, ids, staff, inp):
             return True
         if cmd == "/bm_revoke":
             _say(ch, "✅ تحيد." if arg and revoke(arg) else "ما لقيتش هاد الكليان. كتب: /bm_revoke ID")
+            return True
+        if cmd == "/bm_reply":
+            to, _, body = arg.partition(" ")
+            if not to or not body.strip():
+                _say(ch, "كتب: /bm_reply UID النص (الـ UID كيبان فالإشعار، بحال wa:2126...)")
+                return True
+            if not _send_client(to, "👤 الفريق: " + body.strip()):
+                _say(ch, "ما لقيتش هاد الكليان (ولا ما عمرو كتب للبوت).")
+                return True
+            _remember(to, "assistant", "[👤 الفريق] " + body.strip())
+            _say(ch, f"✅ تصيفط لـ {to}")
+            return True
+        if cmd == "/bm_done":
+            if not arg:
+                _say(ch, "كتب: /bm_done UID")
+                return True
+            _team_release(arg)
+            _send_client(arg, "🤖 رجعتي للمساعد الأوتوماتيكي. إلا احتاجيتي الفريق عاود، قول ليا «بغيت الفريق».")
+            _say(ch, f"✅ {arg} رجع للمساعد.")
+            return True
+        if cmd == "/bm_cases":
+            lst = _kv("bm_team_list", []) or []
+            _say(ch, ("🛟 عند الفريق دابا:\n" + "\n".join(f"• {u}" for u in lst)) if lst else "ما كاين حتى كليان عند الفريق.")
             return True
         if cmd == "/bm_help":
             _say(ch, ADMIN_HELP)
@@ -610,10 +719,39 @@ def handle(ch, ids, staff, inp):
             _say(ch, m)
             return True
         return False
+    route = {"cls": type(ch).__name__, "to": getattr(ch, "to", None) or getattr(ch, "chat_id", None)}
+    if _kv(f"bm_route:{uid}", None) != route:
+        _kv_put(f"bm_route:{uid}", route)
     if cmd == "/bm":
         _say(ch, "✅ الحساب ديالك مفعل. كتب ليا شنو وقع، ولا صيفط سكرين.")
         return True
+    if in_team(uid) and cmd not in ("/pack", "/case"):
+        return _to_team(ch, uid, inp)
     return _converse(ch, uid, cmd, inp, limit=True)
+
+
+def _to_team(ch, uid, inp):
+    """الكليان عند الفريق: كنصيفطو الميساج ديالو للفريق، وكنأكدو ليه مرة كل نص ساعة."""
+    text = (inp.get("text") or "").strip()
+    media = None
+    try:
+        if inp.get("voice"):
+            tr = _ctx["transcribe"]
+            data, fname = inp["voice"]()
+            text = ("🎤 " + (tr(data, fname) or "")) if tr else "🎤 [أوديو]"
+        elif inp.get("media"):
+            media = inp["media"]()
+    except Exception as e:  # noqa: BLE001
+        _log(f"team media error {type(e).__name__}")
+    _remember(uid, "user", ("[📎] " if media else "") + (text or "…"))
+    ok = _notify(f"💬 {uid}:\n{text or '[📎 ملف]'}\n\nجاوب: /bm_reply {uid} النص", media)
+    now = time.time()
+    if not ok:
+        _say(ch, "⏳ الفريق ما توصلش بالميساج دابا. عاود صيفطو من بعد شوية.")
+    elif now - float(_kv(f"bm_ack:{uid}", 0) or 0) > TEAM_ACK_EVERY:
+        _kv_put(f"bm_ack:{uid}", now)
+        _say(ch, "📨 وصل للفريق. غادي يجاوبوك هنا فنفس الشات.")
+    return True
 
 
 def _converse(ch, uid, cmd, inp, limit):

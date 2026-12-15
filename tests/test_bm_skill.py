@@ -8,7 +8,8 @@ import types
 from datetime import date, timedelta
 
 os.environ.update(SCHEDULER="0", KEEP_AWAKE="0", TELEGRAM_TOKEN="", DATABASE_URL="",
-                  ALLOWED_TELEGRAM_IDS="111", ALLOWED_NUMBERS="212600000001",
+                  ALLOWED_TELEGRAM_IDS="111,222", ALLOWED_NUMBERS="212600000001,212600000009",
+                  BM_TEAM_IDS="tg:111,wa:212600000009",
                   BM_CODES="MASTER-CODE", BM_CLIENT_IDS="999", ANTHROPIC_API_KEY="")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -62,16 +63,21 @@ def env(monkeypatch):
     fake = FakeClaude()
     sent = Sent()
     bm_skill.configure(kv=lambda k, d=None: store.get(k, d), kv_put=lambda k, v: store.__setitem__(k, v),
-                       claude=fake, log=lambda t: None, transcribe=lambda data, fn: "صوت")
+                       claude=fake, log=lambda t: None, transcribe=lambda data, fn: "صوت",
+                       notify_team=app.bm_notify_team, send_to_client=app.bm_send_to_client)
     monkeypatch.setattr(app.TelegramChat, "text", lambda self, body: sent.texts.append((self.chat_id, body)))
     monkeypatch.setattr(app.TelegramChat, "document",
                         lambda self, data, fn: sent.docs.append((self.chat_id, fn, len(data))))
     monkeypatch.setattr(app.TelegramChat, "typing", lambda self: None)
+    monkeypatch.setattr(app.TelegramChat, "photo", lambda self, data, caption="": sent.docs.append((self.chat_id, "photo", len(data))))
+    wa_out = []
+    monkeypatch.setattr(app, "send_text", lambda to, body: wa_out.append((to, body)))
+    monkeypatch.setattr(app, "send_document", lambda to, data, fn: wa_out.append((to, "DOC " + fn)))
     stock = []
     monkeypatch.setattr(app, "on_chat", lambda ch, text: stock.append(text))
     monkeypatch.setattr(app, "delete_data", lambda ch, what: stock.append(("DELETE", what)))
     monkeypatch.setattr(app, "tg_download", lambda fid: b"\x89PNG\r\n\x1a\n" + b"0" * 20)
-    return types.SimpleNamespace(store=store, claude=fake, sent=sent, stock=stock)
+    return types.SimpleNamespace(store=store, claude=fake, sent=sent, stock=stock, wa=wa_out)
 
 
 def tg(user, text=None, **extra):
@@ -131,7 +137,7 @@ def test_client_chat_uses_bm_tools_only(env):
     tg(557, "تبلوكا ليا البورتفوليو")
     assert env.stock == []
     call = env.claude.calls[-1]
-    assert {t["name"] for t in call["tools"]} == {"send_pack", "save_case"}
+    assert {t["name"] for t in call["tools"]} == {"send_pack", "save_case", "handoff_to_team"}
     assert "BM Recovery Blueprint" in call["system"][0]["text"]
     assert "Business Support Home" in call["system"][0]["text"]
     assert last_text(env, 557) == "جواب"
@@ -149,7 +155,7 @@ def test_send_pack_tool_sends_both_pdfs(env):
     env.claude.script = [tool_msg("send_pack", {"lang": "both"}), text_msg("ها هوما")]
     tg(557, "عطيني الميطود")
     names = [d[1] for d in env.sent.docs]
-    assert names == ["The-BM-Recovery-Blueprint-Darija.pdf", "The-BM-Recovery-Blueprint-English.pdf"]
+    assert names == ["The-BM-Recovery-Blueprint-English.pdf", "The-BM-Recovery-Blueprint-Arabic.pdf"]
     assert all(d[2] > 100_000 for d in env.sent.docs)
     tool_result = env.claude.calls[-1]["messages"][-1]["content"][0]
     assert tool_result["type"] == "tool_result" and "تصيفط" in tool_result["content"]
@@ -298,9 +304,9 @@ def test_whatsapp_client_flow(env, monkeypatch):
     assert "ما عندكش الحق" in out[-1][1] and "/bm" in out[-1][1]
     wa("/bm MASTER-CODE", "212611111111")
     assert "تفعّل" in out[-1][1]
-    env.claude.script = [tool_msg("send_pack", {"lang": "darija"}), text_msg("ها هو")]
+    env.claude.script = [tool_msg("send_pack", {"lang": "arabic"}), text_msg("ها هو")]
     wa("بغيت الـ PDF", "212611111111")
-    assert ("doc", "The-BM-Recovery-Blueprint-Darija.pdf") in out
+    assert ("doc", "The-BM-Recovery-Blueprint-Arabic.pdf") in out
     assert env.stock == []
     wa("الستوك", "212600000001")  # الأدمين ديال واتساب
     assert env.stock == ["الستوك"]
@@ -337,3 +343,67 @@ def test_knowledge_links_are_official():
     assert links
     for link in links:
         assert link.split("/")[0].endswith(("facebook.com", "meta.com")), link
+
+
+# ---------- الفريق (الباك 2) ----------
+def test_non_admin_staff_has_no_bm_commands(env):
+    tg(222, "/bm_code 3")
+    tg(222, "/bm")
+    assert env.stock == ["/bm_code 3", "/bm"]
+    assert not any("BM-" in b for _, b in env.sent.texts)
+
+
+def team_texts(env):
+    return [b for c, b in env.sent.texts if c == 111]
+
+
+def test_handoff_forward_reply_and_release(env):
+    tg(557, "/bm MASTER-CODE")
+    env.claude.script = [tool_msg("handoff_to_team", {"summary": "BM 123 restricted, review completed",
+                                                     "priority": "urgent"}), text_msg("دوزت الملف للفريق")]
+    tg(557, "بغيت الفريق يتكلف")
+    note = team_texts(env)[-1]
+    assert "tg:557" in note and "URGENT" in note and "/bm_reply tg:557" in note
+    assert ("212600000009", note) in env.wa  # عضو الفريق فواتساب حتى هو توصل
+    calls = len(env.claude.calls)
+    tg(557, "ها هو الـ ID ديال الحساب الإعلاني: 456")
+    tg(557, "واش كاين جديد؟")
+    assert len(env.claude.calls) == calls  # ما كيمشيش للـ AI
+    assert any("456" in b for b in team_texts(env))
+    acks = [b for c, b in env.sent.texts if c == 557 and "وصل للفريق" in b]
+    assert len(acks) == 1
+    tg(557, photo=[{"file_id": "p"}])
+    assert (111, "photo", 28) in env.sent.docs
+    tg(111, "/bm_cases")
+    assert "tg:557" in last_text(env, 111)
+    tg(111, "/bm_reply tg:557 صيفط ليا سكرين ديال Security Center")
+    assert last_text(env, 557) == "👤 الفريق: صيفط ليا سكرين ديال Security Center"
+    tg(111, "/bm_done tg:557")
+    assert "رجعتي للمساعد" in last_text(env, 557)
+    tg(557, "سؤال جديد")
+    assert len(env.claude.calls) == calls + 1
+    assert bm_skill.get_case("tg:557")["status"] == "team"
+
+
+def test_admin_test_mode_does_not_handoff(env):
+    tg(111, "/bm")
+    env.claude.script = [tool_msg("handoff_to_team", {"summary": "test"}), text_msg("ok")]
+    tg(111, "بغيت الفريق")
+    res = env.claude.calls[-1]["messages"][-1]["content"][0]["content"]
+    assert "وضع التجربة" in res
+    assert not bm_skill.in_team("staff:tg:111")
+
+
+def test_team_reply_reaches_whatsapp_client(env):
+    wa = lambda body, phone: app.handle_message(  # noqa: E731
+        {"type": "text", "text": {"body": body}, "_phone": phone, "_bsuid": ""})
+    wa("/bm MASTER-CODE", "212622222222")
+    bm_skill.handoff("wa:212622222222", "test")
+    wa("عاوني", "212622222222")
+    tg(111, "/bm_reply wa:212622222222 مرحبا، أنا من الفريق")
+    assert ("212622222222", "👤 الفريق: مرحبا، أنا من الفريق") in env.wa
+
+
+def test_unknown_reply_target(env):
+    tg(111, "/bm_reply tg:000 hello")
+    assert "ما لقيتش" in last_text(env, 111)
