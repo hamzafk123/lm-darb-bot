@@ -26,6 +26,8 @@
 | `GROQ_API_KEY` | اختياري: باش يفهم الأوديو |
 | `WHATSAPP_TOKEN`، `PHONE_NUMBER_ID`، `VERIFY_TOKEN` | اختياري: واتساب بلا Bird (Meta مباشرة) |
 
+روابط التحميل: `https://redball.si/dl/...` (الملف `public_html/dl/index.php` فـ Hostinger كيدوز الطلب للبوت). باش تبدلها: `DL_BASE_URL`.
+
 التشخيص: `/health`، و`/status?key=ADMIN_KEY`، و`/bird/setup?key=ADMIN_KEY`.
 
 ## 🛟 BM Recovery: الدعم المميز (الباك 2)

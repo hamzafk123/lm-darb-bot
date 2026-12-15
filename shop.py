@@ -117,20 +117,35 @@ def link_info(tok):
     return _kv(f"dl:{tok}", None)
 
 
+def _warn_once(tok, kind, text):
+    """كيعلم الأدمين بمشكل ديال التحميل، مرة وحدة لكل رابط ولكل نوع (كل 10 دقايق على الأكثر)."""
+    key = f"dl_warn:{tok}:{kind}"
+    if time.time() - float(_kv(key, 0) or 0) < 600:
+        return
+    _kv_put(key, time.time())
+    bm_skill._notify(text)
+
+
 def consume(tok):
     """كيرجع (status, data, filename). status: ok / used / expired / missing / error."""
     with _dl_lock:
         info = link_info(tok)
         if not info:
             return "missing", None, None
-        if info.get("used"):
-            return "used", None, None
-        if time.time() > float(info.get("expires") or 0):
-            return "expired", None, None
+        if info.get("used") or time.time() > float(info.get("expires") or 0):
+            kind = "used" if info.get("used") else "expired"
+            oid = info.get("order") or ""
+            fix = f"/link_{oid.replace('-', '')}" if oid.startswith("RB") else "/bm_reply " + str(info.get("uid"))
+            _warn_once(tok, kind, f"🔁 {info.get('uid')} حاول يحمّل {PRODUCTS.get(info.get('pid'), {}).get('name', '')} "
+                       f"({oid or '—'}) برابط {'تستعمل من قبل' if kind == 'used' else 'فات الوقت ديالو'}.\n"
+                       f"إلا بغيتي تعطيه رابط جديد: {fix}")
+            return kind, None, None
     try:
         data, fname = fetch_file(info["pid"])
     except Exception as e:  # noqa: BLE001  الرابط ما كيتحرقش إلا ما قدرناش نجيبو الفيشي
         _log(f"fetch error {info.get('pid')} {str(e)[:80]}")
+        _warn_once(tok, "error", f"⚠️ {info.get('uid')} ما قدرش يحمّل {PRODUCTS[info['pid']]['name']} ({info.get('order') or '—'}).\n"
+                   f"Google Drive رجع: {str(e)[:150]}\nالرابط باقي صالح. تأكد بلي الفيشي مازال «Anyone with the link»: /shop_files")
         return "error", None, None
     with _dl_lock:
         info = link_info(tok)
@@ -201,8 +216,14 @@ def new_order(ch, uid, text):
     compact = o["id"].replace("-", "")
     bm_skill._notify(f"🛒 طلب جديد {o['id']} من {uid}\n👤 {o.get('name') or '—'} · {o.get('email') or '—'}\n"
                      f"📦 {_items_text(o.get('items', []))}\n💰 {o.get('total') or '—'} · {o.get('method') or '—'}\n\n"
-                     f"تأكد من التحويل، ومن بعد: /ok_{compact}\nرفض: /no_{compact}")
+                     f"تأكد من التحويل، ومن بعد ضغط «✅ تأكيد» ولا كتب: ok_{compact}\nرفض: no_{compact}",
+                     buttons=_order_buttons(o["id"]))
     _log(f"order {o['id']} {uid[-4:]}")
+
+
+def _order_buttons(oid):
+    c = oid.replace("-", "")
+    return [(f"/ok_{c}", "✅ تأكيد"), (f"/no_{c}", "❌ رفض")]
 
 
 def _forward(ch, uid, inp):
@@ -220,8 +241,10 @@ def _forward(ch, uid, inp):
     last = _kv(f"shop_last:{uid}", None)
     o = _order(last) if last else None
     if media and o and o["status"] == "pending":
-        ok = bm_skill._notify(f"📸 لقطة الدفع ديال {o['id']} ({uid})\n💰 {o.get('total') or '—'}\n"
-                              f"تأكد ومن بعد: /ok_{o['id'].replace('-', '')}", media[:3] if media[1].startswith("image/") or media[2].lower().endswith(".pdf") else None)
+        ok = bm_skill._notify(f"📸 لقطة الدفع ديال {o['id']} ({uid})\n💰 {o.get('total') or '—'} · 📦 {_items_text(o.get('items', []))}\n"
+                              f"تأكد ومن بعد ضغط «✅ تأكيد» ولا كتب: ok_{o['id'].replace('-', '')}",
+                              media[:3] if media[1].startswith("image/") or media[2].lower().endswith(".pdf") else None,
+                              buttons=_order_buttons(o["id"]))
         _say(ch, f"📸 وصلت لقطة الشاشة الخاصة بالطلب {o['id']}. نتأكد من الدفع ونرسل لك رابط التحميل هنا.")
         return ok
     label = text or ("[📎 ملف]" if media else "[رسالة]")
@@ -244,6 +267,9 @@ def approve(oid, override_items=None):
     items = override_items or o.get("items") or []
     if not items:
         return f"الطلب {oid} ما فيهش منتجات معروفين. كتب: /ok {oid} 2 3 (الـ IDs ديال السيت)."
+    compact = oid.replace("-", "")
+    if o.get("status") == "paid" and not override_items:
+        return f"✅ {oid} مأكد من قبل ({o.get('paid', '')}). إلا بغيتي تعاود تصيفط الرابط: /link_{compact}"
     files = _files()
     lines, missing = [], []
     for pid in items:
@@ -264,12 +290,23 @@ def approve(oid, override_items=None):
     if bm_on:
         msg += ("\n\n🛟 تم تفعيل الدعم المميز على هذا الرقم: اكتب لنا هنا ما حدث لحسابك، أو أرسل لقطة شاشة من "
                 "Business Support Home، وسنبدأ معك فوراً.")
-    if not bm_skill._send_client(o["uid"], msg):
-        return f"ما قدرتش نصيفط للكليان {o['uid']} (ما عندوش طريق). صيفط ليه بيدك."
+    try:
+        sent = bm_skill._send_client(o["uid"], msg)
+    except Exception as e:  # noqa: BLE001
+        sent, err = None, f"{type(e).__name__}: {str(e)[:200]}"
+    if sent is False:
+        return f"❌ {oid}: ما قدرتش نصيفط للكليان {o['uid']} (ما عندوش طريق فالبوت). صيفط ليه بيدك."
     o.update(status="paid", items=items, paid=f"{datetime.now():%Y-%m-%d %H:%M}")
     _save_order(o)
     _log(f"approved {oid}")
-    out = f"✅ {oid}: تصيفطو {len(lines)} رابط لـ {o['uid']}" + (" + تفعّل الدعم المميز" if bm_on else "")
+    if sent is None:
+        return (f"❌ {oid}: الدفع تأكد، ولكن الرابط ما وصلش للكليان {o['uid']}.\nالسبب: {err}\n"
+                f"عاود جرب: /link_{compact}")
+    if sent == "queued":
+        out = (f"⏳ {oid}: الدفع تأكد، ولكن الكليان {o['uid']} ما كتبش للبوت فـ 24 ساعة وواتساب ما كيخليناش نكتبو ليه.\n"
+               "الروابط تحفظو وغادي يوصلوه أوتوماتيكيا ملي يكتب أي حاجة. قول ليه يكتب للبوت إلا عندك نمرتو.")
+    else:
+        out = f"✅ {oid}: تصيفطو {len(lines)} رابط لـ {o['uid']}" + (" + تفعّل الدعم المميز" if bm_on else "")
     if missing:
         out += "\n⚠️ ما كاينش فيشي ديال: " + "، ".join(missing) + " ← صيفطو بيدك ولا /shop_file"
     return out
@@ -281,10 +318,15 @@ def reject(oid, reason=""):
         return f"ما لقيتش الطلب {oid}."
     o["status"] = "rejected"
     _save_order(o)
-    bm_skill._send_client(o["uid"], f"⚠️ لم نجد بعدُ التحويل الخاص بالطلب {oid}."
-                          + (f"\n{reason}" if reason else "")
-                          + "\nإذا كنت قد حوّلت المبلغ، أرسل لنا لقطة شاشة واضحة للعملية هنا.")
-    return f"❌ {oid} ترفض، وتصيفط للكليان."
+    try:
+        sent = bm_skill._send_client(o["uid"], f"⚠️ لم نجد بعدُ التحويل الخاص بالطلب {oid}."
+                                     + (f"\n{reason}" if reason else "")
+                                     + "\nإذا كنت قد حوّلت المبلغ، أرسل لنا لقطة شاشة واضحة للعملية هنا.")
+    except Exception as e:  # noqa: BLE001
+        return f"❌ {oid} ترفض، ولكن الميساج ما وصلش للكليان: {type(e).__name__}: {str(e)[:150]}"
+    if sent == "queued":
+        return f"❌ {oid} ترفض. الميساج غادي يوصل للكليان ملي يكتب (فاتو 24 ساعة)."
+    return f"❌ {oid} ترفض، وتصيفط للكليان." if sent else f"❌ {oid} ترفض، ولكن الكليان ما عندوش طريق فالبوت."
 
 
 def relink(oid):
@@ -295,9 +337,14 @@ def relink(oid):
     lines = [f"📦 {PRODUCTS[p]['name']}:\n{make_link(p, o['uid'], oid)}" for p in o.get("items", []) if p in files]
     if not lines:
         return "ما كاين حتى فيشي مربوط."
-    bm_skill._send_client(o["uid"], "🔁 رابط جديد للتحميل:\n\n" + "\n\n".join(lines)
-                          + f"\n\n⚠️ يعمل مرة واحدة وصالح {LINK_HOURS} ساعة.")
-    return f"🔁 تصيفط رابط جديد لـ {o['uid']}."
+    try:
+        sent = bm_skill._send_client(o["uid"], "🔁 رابط جديد للتحميل:\n\n" + "\n\n".join(lines)
+                                     + f"\n\n⚠️ يعمل مرة واحدة وصالح {LINK_HOURS} ساعة.")
+    except Exception as e:  # noqa: BLE001
+        return f"❌ الرابط الجديد ما وصلش لـ {o['uid']}: {type(e).__name__}: {str(e)[:150]}"
+    if sent == "queued":
+        return f"⏳ الرابط الجديد تحفظ، وغادي يوصل لـ {o['uid']} ملي يكتب (فاتو 24 ساعة)."
+    return f"🔁 تصيفط رابط جديد لـ {o['uid']}." if sent else f"❌ {o['uid']} ما عندوش طريق فالبوت."
 
 
 def orders_text():
@@ -308,7 +355,7 @@ def orders_text():
     for i in ids[-20:]:
         o = _order(i) or {}
         rows.append(f"• {i} · {o.get('total') or '—'} · {_items_text(o.get('items', []))} · {o.get('uid')}\n"
-                    f"  /ok_{i.replace('-', '')}")
+                    f"  ok_{i.replace('-', '')}")
     return "🛒 الطلبات اللي كتسنى:\n" + "\n".join(rows)
 
 
@@ -322,14 +369,14 @@ def files_text():
 # المدخل
 # =====================================================================
 ADMIN_CMDS = ("/ok", "/no", "/link", "/orders", "/shop_file", "/shop_files", "/shop_help")
-SHOP_HELP = ("🛒 RedBall (أدمين):\n/orders — الطلبات اللي كتسنى\n/ok RB-X — أكد الدفع وصيفط الروابط\n"
-             "/no RB-X [السبب] — ما لقيتيش التحويل\n/link RB-X — رابط جديد\n"
+SHOP_HELP = ("🛒 RedBall (أدمين):\n/orders — الطلبات اللي كتسنى\nok RB-X (ولا بوطونة «✅ تأكيد») — أكد الدفع وصيفط الروابط\n"
+             "no RB-X [السبب] — ما لقيتيش التحويل\nlink RB-X — رابط جديد\n"
              "/shop_file ID رابط_درايف — اربط فيشي بمنتج\n/shop_files — شوف الفيشيات")
 
 
 def _admin(ch, text):
     t = text.strip()
-    m = re.match(r"^/(ok|no|link)(?:@\w+)?[_\s]+(RB-?[A-Z0-9]{4,10})\b(.*)$", t, re.I | re.S)
+    m = re.match(r"^/?(ok|no|link)(?:@\w+)?[_\s-]*(RB-?[A-Z0-9]{4,10})\b(.*)$", t, re.I | re.S)
     if m:
         cmd, oid, rest = m.group(1).lower(), norm_order(m.group(2)), m.group(3).strip()
         if cmd == "ok":
@@ -342,7 +389,7 @@ def _admin(ch, text):
         return True
     head = t.split()[0].split("@")[0].lower() if t else ""
     if head in ("/ok", "/no", "/link"):
-        _say(ch, f"كتب: {head} RB-XXXX")
+        _say(ch, orders_text() if head == "/ok" else f"كتب: {head[1:]}_RBXXXX")
         return True
     if head == "/orders":
         _say(ch, orders_text())
@@ -367,7 +414,7 @@ def handle(ch, ids, staff, inp, admin=False):
         return False
     text = inp.get("text") or ""
     if staff:
-        return bool(admin) and text.startswith("/") and _admin(ch, text)
+        return bool(admin) and _admin(ch, text)
     wa = [i for i in ids if str(i).startswith("wa:")]
     if not wa:
         return False  # المتجر غير فواتساب؛ تيليغرام كيبقى بحال ما كان

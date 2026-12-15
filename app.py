@@ -162,6 +162,9 @@ class WhatsAppChat:
     def button(self, body, label, url):
         self.text(f"{body}\n\n{label}:\n{url}")
 
+    def choices(self, body, options):
+        self.text(body)
+
     def photo(self, data, caption=""):
         up = requests.post(f"{GRAPH}/{PHONE_NUMBER_ID}/media", headers=wa_headers(),
                            data={"messaging_product": "whatsapp", "type": img_kind(data)[1]},
@@ -212,6 +215,10 @@ def bird_read(mid):
         pass
 
 
+class SendError(RuntimeError):
+    """Bird رفض الميساج (ماشي مشكل 24 ساعة)."""
+
+
 class WindowClosed(RuntimeError):
     """واتساب ما كيخليش البوت يكتب لشي واحد ما كتب ليه حتى ميساج فـ 24 ساعة (Bird: 422 E15044)."""
 
@@ -231,8 +238,20 @@ class BirdChat:
 
     def text(self, body):
         for i in range(0, len(body), 4000):
-            if _closed(bird_send(self.to, {"text": {"body": body[i:i + 4000]}})):
+            r = bird_send(self.to, {"text": {"body": body[i:i + 4000]}})
+            if _closed(r):
                 raise WindowClosed(self.to)
+            if not getattr(r, "ok", True):
+                raise SendError(f"Bird {r.status_code}: {(r.text or '')[:150]}")
+
+    def choices(self, body, options):
+        """ميساج فيه حتى 3 بوطونات: options = [(slug, العنوان)]. ملي يضغط، كيرجع الـ slug كميساج."""
+        r = bird_send(self.to, {"interactive": {"type": "button", "body_text": body[:1024], "buttons": [
+            {"type": "quick_reply", "quick_reply": {"slug": slug, "text": label[:20]}} for slug, label in options[:3]]}})
+        if _closed(r):
+            raise WindowClosed(self.to)
+        if not getattr(r, "ok", True):
+            self.text(body)  # البوطونات ما دازوش: النص بوحدو (فيه الكوموندات)
 
     def document(self, data, filename):
         tok = base64.urlsafe_b64encode(os.urandom(18)).decode().rstrip("=")
@@ -425,14 +444,19 @@ def outbox_flush(ch, ids, admin=False):
     return done
 
 
-def bm_notify_team(text, media=None):
+def bm_notify_team(text, media=None, buttons=None):
     sent = 0
     for t in bm_team_targets():
         try:
             ch = _bm_chat_for(t)
-            ch.text(text)
-            if media:
-                _send_media(ch, media, "📎 من الكليان")
+            if buttons:  # السكرين هو الأول، والبوطونات تحتو باش تضغط ملي تشوفو
+                if media:
+                    _send_media(ch, media, "📎 من الكليان")
+                ch.choices(text, buttons)
+            else:
+                ch.text(text)
+                if media:
+                    _send_media(ch, media, "📎 من الكليان")
             sent += 1
         except WindowClosed:
             outbox_add(t, text, media)  # كيوصل للأدمين ملي يكتب للبوت
@@ -450,9 +474,8 @@ def bm_send_to_client(route, text):
     try:
         cls(route["to"]).text(text)
     except WindowClosed:
-        outbox_add(route["to"], text)
-        bm_notify_team(f"⏳ الكليان {route['to']} ما كتبش للبوت فـ 24 ساعة، وواتساب ما كيخليناش نكتبو ليه.\n"
-                       "الميساج تحفظ وغادي يوصلو أوتوماتيكيا ملي يكتب أي حاجة. إلا عندك نمرتو، قول ليه يكتب للبوت.")
+        outbox_add(route["to"], text)  # كيوصل ملي الكليان يكتب
+        return "queued"
 
 
 def bm_route(ch, ids, staff, inp, admin=False):
@@ -466,7 +489,11 @@ def bm_route(ch, ids, staff, inp, admin=False):
         app.logger.exception("bm")
         log_event(f"bm error {type(e).__name__}: {str(e)[:150]}")
         if staff:
-            return False
+            try:
+                ch.text(f"❌ وقع مشكل: {type(e).__name__}: {str(e)[:250]}")
+            except Exception:  # noqa: BLE001
+                pass
+            return True
         try:
             ch.text("❌ حدث خلل تقني بسيط. أعد المحاولة بعد قليل من فضلك.")
         except Exception:  # noqa: BLE001
@@ -493,7 +520,9 @@ def bm_input_wa(msg, dl=None):
 
 bm_skill.configure(kv=kv, kv_put=kv_put, claude=claude, log=log_event, transcribe=transcribe,
                    notify_team=bm_notify_team, send_to_client=bm_send_to_client)
-shop.configure(public_url=PUBLIC_URL, log=log_event)
+# روابط التحميل كيبانو بسمية السيت: redball.si/dl/... (ملف صغير فـ Hostinger كيدوزهم للبوت)
+DL_BASE_URL = (os.environ.get("DL_BASE_URL") or "https://redball.si").rstrip("/")
+shop.configure(public_url=DL_BASE_URL, log=log_event)
 
 ADMIN_HELP = bm_skill.ADMIN_HELP + "\n\n" + shop.SHOP_HELP
 BOT_WA = re.sub(r"\D", "", BIRD_FROM or "")
@@ -606,7 +635,8 @@ def bird_incoming():
         msg.update(type="text", text={"body": d["text"].get("body", "")})
     elif "interactive_reply" in d:
         ir = d["interactive_reply"]
-        msg.update(type="text", text={"body": (ir.get("button") or ir.get("list_row") or ir.get("list") or {}).get("text", "")})
+        b = ir.get("button") or ir.get("list_row") or ir.get("list") or {}
+        msg.update(type="text", text={"body": b.get("slug") or b.get("text", "")})
     elif "audio" in d:
         msg.update(type="audio", audio={"id": d["audio"].get("id")})
     elif "image" in d:

@@ -474,12 +474,13 @@ def in_team(uid):
     return bool(_kv(f"bm_team:{uid}", False))
 
 
-def _notify(text, media=None):
+def _notify(text, media=None, buttons=None):
+    """buttons: [(الكوموند, العنوان)] كيبانو بوطونات تحت الإشعار (واتساب)."""
     fn = _ctx["notify_team"]
     if not fn:
         return False
     try:
-        fn(text, media)
+        fn(text, media, buttons) if buttons else fn(text, media)
         return True
     except Exception as e:  # noqa: BLE001
         _log(f"notify error {type(e).__name__}")
@@ -512,12 +513,12 @@ def _team_release(uid):
 
 
 def _send_client(uid, text):
+    """True: تصيفط. "queued": الشات مسدود (24 ساعة)، غادي يوصل ملي يكتب. False: ما عندوش طريق."""
     route = _kv(f"bm_route:{uid}", None)
     fn = _ctx["send_to_client"]
     if not route or not fn:
         return False
-    fn(route, text)
-    return True
+    return "queued" if fn(route, text) == "queued" else True
 
 
 def run_tool(ch, uid, name, inp):
@@ -667,11 +668,13 @@ def handle(ch, ids, staff, inp, admin=False):
             if not to or not body.strip():
                 _say(ch, "كتب: /bm_reply UID النص (الـ UID كيبان فالإشعار، بحال wa:2126...)")
                 return True
-            if not _send_client(to, "👤 الفريق: " + body.strip()):
+            sent = _send_client(to, "👤 الفريق: " + body.strip())
+            if not sent:
                 _say(ch, "ما لقيتش هاد الكليان (ولا ما عمرو كتب للبوت).")
                 return True
             _remember(to, "assistant", "[👤 الفريق] " + body.strip())
-            _say(ch, f"✅ تصيفط لـ {to}")
+            _say(ch, f"✅ تصيفط لـ {to}" if sent is True else
+                 f"⏳ {to} ما كتبش فـ 24 ساعة: الميساج تحفظ وغادي يوصلو ملي يكتب.")
             return True
         if cmd == "/bm_done":
             if not arg:

@@ -239,7 +239,7 @@ def test_revoke(env):
 # ---------- الأدمين ----------
 def test_admin_plain_text_gets_help(env):
     say(111, "سلام")
-    assert "/ok RB-X" in last_text(env, 111) and "/bm_code" in last_text(env, 111)
+    assert "ok RB-X" in last_text(env, 111) and "/bm_code" in last_text(env, 111)
     assert env.claude.calls == []
 
 
@@ -454,7 +454,7 @@ def test_order_flow_end_to_end(env):
     wa_msg(env, ORDER_MSG)
     assert "وصلنا طلبك RB-K7Q2ZX" in wa_texts(env)[-1]
     note = team_texts(env)[-1]
-    assert "RB-K7Q2ZX" in note and "/ok_RBK7Q2ZX" in note and "448" in note and "wa:212633333333" in note
+    assert "RB-K7Q2ZX" in note and "ok_RBK7Q2ZX" in note and "448" in note and "wa:212633333333" in note
     wa_msg(env, image=True)  # سكرين ديال التحويل
     assert (P(111), "photo", 38) in env.sent.docs
     assert "لقطة الشاشة" in wa_texts(env)[-1]
@@ -593,7 +593,11 @@ def bird(env, monkeypatch):
     monkeypatch.setattr(app, "BIRD_API_KEY", "bk_test")
     monkeypatch.setattr(app, "bird_send", send)
     return types.SimpleNamespace(out=out, closed=closed,
-                                 texts=lambda n: [c["text"]["body"] for to, c in out if to == n and "text" in c])
+                                 texts=lambda n: [_body(c) for to, c in out if to == n and _body(c)])
+
+
+def _body(c):
+    return (c.get("text") or {}).get("body") or (c.get("interactive") or {}).get("body_text") or ""
 
 
 def test_admin_window_closed_keeps_notifications_until_admin_writes(env, bird):
@@ -607,12 +611,12 @@ def test_admin_window_closed_keeps_notifications_until_admin_writes(env, bird):
     bird.closed.clear()
     say(111, "salam")  # الأدمين كتب: الشات تحل
     got = [b for c, b in env.sent.texts if c == P(111)]
-    assert "📬 وصلو 2" in got[0] and any("/ok_RBK7Q2ZX" in b for b in got)
+    assert "📬 وصلو 2" in got[0] and any("ok_RBK7Q2ZX" in b for b in got)
     assert (P(111), "photo", 38) in env.sent.docs
     assert not any("/bm_code" in b for b in got)  # ما كيزيدش الـ help من بعد الإشعارات
     assert env.store[f"outbox:{P(111)}"] == []
     say(111, "salam")
-    assert "/ok RB-X" in last_text(env, 111)  # ميساج عادي من بعد: الـ help
+    assert "ok RB-X" in last_text(env, 111)  # ميساج عادي من بعد: الـ help
 
 
 def test_customer_window_closed_links_wait_for_customer(env, bird):
@@ -622,7 +626,7 @@ def test_customer_window_closed_links_wait_for_customer(env, bird):
     bird.closed.add(P(633))  # فاتو 24 ساعة قبل ما الأدمين يوافق
     say(111, "/ok_RBK7Q2ZX")
     assert shop._order("RB-K7Q2ZX")["status"] == "paid"
-    assert any("⏳" in b and P(633) in b for b in bird.texts(P(111)))
+    assert "⏳" in last_text(env, 111) and P(633) in last_text(env, 111)
     assert len(env.store[f"outbox:{P(633)}"]) == 1
     bird.closed.clear()
     say(633, "واش كاين جديد؟", chat_cls=bird_chat)
@@ -634,6 +638,40 @@ def test_customer_window_closed_links_wait_for_customer(env, bird):
 def test_admin_username_without_number(env, bird):
     """الأدمين كيكتب من اليوزر ديالو (BSUID بلا نمرة): كيتعرف كأدمين، والإشعارات كتمشي ليه تما."""
     app.handle_message({"_phone": "", "_bsuid": "MA.777", "type": "text", "text": {"body": "salam"}})
-    assert any("/ok RB-X" in b for c, b in env.sent.texts if c == "MA.777")
+    assert any("ok RB-X" in b for c, b in env.sent.texts if c == "MA.777")
     wa_msg(env, ORDER_MSG)
-    assert any("RB-K7Q2ZX" in c["text"]["body"] for to, c in bird.out if to == "MA.777" and "text" in c)
+    sent = [c for to, c in bird.out if to == "MA.777" and "interactive" in c]
+    assert sent and "RB-K7Q2ZX" in sent[-1]["interactive"]["body_text"]
+    btns = sent[-1]["interactive"]["buttons"]
+    assert [x["quick_reply"]["slug"] for x in btns] == ["/ok_RBK7Q2ZX", "/no_RBK7Q2ZX"]
+
+
+def test_confirm_without_slash_and_button_tap(env):
+    wa_msg(env, ORDER_MSG)
+    say(111, "ok_RBK7Q2ZX")  # بلا /
+    assert "تصيفطو 2 رابط" in last_text(env, 111)
+    say(111, "/ok_RBK7Q2ZX")  # ضغطة ثانية على البوطونة: ما كيعاودش يصيفط
+    assert "مأكد من قبل" in last_text(env, 111)
+    assert sum(len(links_in(b)) for b in wa_texts(env)) == 2
+    say(111, "ok")  # كلمة عادية: ما كتأكد والو
+    assert "ok" != last_text(env, 111)
+
+
+def test_problems_are_reported_to_admin(env, monkeypatch):
+    wa_msg(env, ORDER_MSG)
+
+    def boom(route, text):
+        raise RuntimeError("Bird 500: upstream error")
+    monkeypatch.setitem(bm_skill._ctx, "send_to_client", boom)
+    say(111, "ok RB-K7Q2ZX")
+    assert "❌ RB-K7Q2ZX" in last_text(env, 111) and "Bird 500" in last_text(env, 111) and "link_RBK7Q2ZX" in last_text(env, 111)
+    assert shop._order("RB-K7Q2ZX")["status"] == "paid"
+    monkeypatch.setitem(bm_skill._ctx, "send_to_client", app.bm_send_to_client)
+    say(111, "link_RBK7Q2ZX")
+    tok = links_in(wa_texts(env)[-1])[0]
+    monkeypatch.setattr(shop, "fetch_file", lambda pid: (_ for _ in ()).throw(RuntimeError("drive 403")))
+    c = app.app.test_client()
+    assert c.post(f"/dl/{tok}").status_code == 503
+    assert "drive 403" in team_texts(env)[-1]
+    c.post(f"/dl/{tok}")  # نفس المشكل: ما كيعاودش يعلم
+    assert sum("drive 403" in b for b in team_texts(env)) == 1
