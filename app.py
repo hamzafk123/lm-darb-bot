@@ -314,7 +314,7 @@ def kv_put(k, v):
 # الأدمين الافتراضي فواتساب إلا ما كانش BM_TEAM_IDS: النمرة اللي كيتوصل فيها بالطلبات.
 ADMIN_WA = [norm_phone(n) for n in re.split(r"[,;]+", os.environ.get("ADMIN_WA", "212708761238")) if n.strip()]
 # حسابات واتساب ديال الأدمين اللي كيبانو بلا نمرة (BSUID بحال MA.123...): كيتعرفو كأدمين، والإشعارات كتمشي للنمرة.
-ADMIN_ALIASES = {x.strip() for x in re.split(r"[,;]+", os.environ.get("ADMIN_ALIASES", "")) if x.strip()}
+ADMIN_ALIASES = {x.strip() for x in re.split(r"[,;]+", os.environ.get("ADMIN_ALIASES", "MA.29238830109118776")) if x.strip()}
 
 
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
@@ -369,7 +369,10 @@ def _wa_chat(to):
 
 
 def _bm_chat_for(target):
-    return _wa_chat(target.partition(":")[2] or target)
+    to = target.partition(":")[2] or target
+    if to in ADMIN_WA and kv("admin_to"):  # الأدمين: نكتبو ليه فين كتب آخر مرة (النمرة ولا اليوزر بلا نمرة)
+        to = kv("admin_to")
+    return _wa_chat(to)
 
 
 # ---------- outbox: واتساب كيسد الشات من بعد 24 ساعة بلا ميساج من الشخص ----------
@@ -509,6 +512,8 @@ def handle_message(msg, chat_cls=None, dl=None):
     admin = bool({norm_phone(phone) if phone else "", bsuid} & BM_ADMINS)
     wa_ids = [f"wa:{norm_phone(phone)}" if phone else "", f"wa:{bsuid}" if bsuid else ""]
     ch = chat_cls(sender)
+    if admin and kv("admin_to") != sender:
+        kv_put("admin_to", sender)
     flushed = 0
     try:  # الشات تحل دابا: نصيفطو اللي كان محبوس
         flushed = outbox_flush(ch, wa_ids + ([f"wa:{n}" for n in ADMIN_WA] if admin else []), admin=admin)

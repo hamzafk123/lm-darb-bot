@@ -7,7 +7,8 @@ import sys
 import types
 from datetime import date, timedelta
 
-os.environ.update(SCHEDULER="0", KEEP_AWAKE="0", DATABASE_URL="", BIRD_API_KEY="", ADMIN_ALIASES="",
+os.environ.update(SCHEDULER="0", KEEP_AWAKE="0", DATABASE_URL="", BIRD_API_KEY="", ADMIN_ALIASES="MA.777",
+                  ADMIN_WA="212600000111",
                   BM_TEAM_IDS="wa:212600000111,wa:212600000009",
                   BM_CODES="MASTER-CODE", BM_CLIENT_IDS="212600000999", ANTHROPIC_API_KEY="")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -563,7 +564,8 @@ def test_telegram_is_gone(env, monkeypatch):
     src = open(os.path.join(os.path.dirname(app.__file__), "app.py")).read().lower()
     assert "telegram" not in src and "api.telegram.org" not in src
     monkeypatch.setattr(app, "BM_TEAM_IDS", ["tg:1028612318"])  # إعداد قديم فـ Render: كيتجاهل
-    assert app.bm_team_targets() == ["wa:212708761238"]
+    assert app.bm_team_targets() == ["wa:212600000111"]  # ADMIN_WA
+    assert '"ADMIN_WA", "212708761238"' in open(os.path.join(os.path.dirname(app.__file__), "app.py")).read()
 
 
 def test_no_stock_features_left():
@@ -627,3 +629,11 @@ def test_customer_window_closed_links_wait_for_customer(env, bird):
     msgs = bird.texts(P(633))
     assert any(len(links_in(b)) == 2 for b in msgs)
     assert env.store[f"outbox:{P(633)}"] == []
+
+
+def test_admin_username_without_number(env, bird):
+    """الأدمين كيكتب من اليوزر ديالو (BSUID بلا نمرة): كيتعرف كأدمين، والإشعارات كتمشي ليه تما."""
+    app.handle_message({"_phone": "", "_bsuid": "MA.777", "type": "text", "text": {"body": "salam"}})
+    assert any("/ok RB-X" in b for c, b in env.sent.texts if c == "MA.777")
+    wa_msg(env, ORDER_MSG)
+    assert any("RB-K7Q2ZX" in c["text"]["body"] for to, c in bird.out if to == "MA.777" and "text" in c)
