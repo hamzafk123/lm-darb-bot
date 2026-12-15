@@ -24,7 +24,9 @@ from datetime import datetime
 import anthropic
 import requests
 
+import bm_skill
 import db
+import shop
 from flask import Flask, request
 from openpyxl import load_workbook
 
@@ -117,12 +119,25 @@ def wa_to(to):
     return {"to": to} if re.fullmatch(r"\+?\d{6,}", to) else {"recipient": to}
 
 
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def file_mime(filename):
+    """الـ PDF كيتصيفط كـ PDF، والـ xlsx بحال ديما، والباقي حسب الامتداد."""
+    import mimetypes
+    name = str(filename).lower()
+    if name.endswith(".pdf"):
+        return "application/pdf"
+    if name.endswith((".xlsx", ".xlsm")) or "." not in name:
+        return XLSX_MIME
+    return mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
 def send_document(to, data, filename):
     up = requests.post(f"{GRAPH}/{PHONE_NUMBER_ID}/media", headers=wa_headers(), data={
         "messaging_product": "whatsapp",
-        "type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    }, files={"file": (filename, data,
-                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}, timeout=60)
+        "type": file_mime(filename),
+    }, files={"file": (filename, data, file_mime(filename))}, timeout=60)
     up.raise_for_status()
     requests.post(f"{GRAPH}/{PHONE_NUMBER_ID}/messages", headers=wa_headers(), json={
         "messaging_product": "whatsapp", **wa_to(to), "type": "document",
@@ -262,8 +277,7 @@ class TelegramChat:
 
     def document(self, data, filename):
         r = requests.post(f"{TG_API}/sendDocument", data={"chat_id": self.chat_id}, files={
-            "document": (filename, data,
-                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            "document": (filename, data, file_mime(filename))},
             timeout=60)
         r.raise_for_status()
         return ((r.json().get("result") or {}).get("document") or {}).get("file_id")
@@ -2263,6 +2277,112 @@ def safely(ch, fn, *args):
         ch.text(f"❌ وقع مشكل: {e}")
 
 
+# ---------- BM Recovery skill (bm_skill.py) ----------
+BM_HINT = ("\n\n🛟 شريتي The BM Recovery Blueprint؟ صيفط: /bm الكود ديالك" if bm_skill.BM_ENABLED else "")
+
+
+# الفريق ديال BM: كيتوصل بالكليان وكيجاوبهم. BM_TEAM_IDS = «tg:ID» ولا «wa:النمرة»، مفرقين بفاصلة.
+# إلا كان خاوي: الأدمين (LANG_ADMINS) فتيليغرام. خدامة الستوك ما كيتوصلو بوالو.
+BM_TEAM_IDS = [x.strip() for x in re.split(r"[,;]+", os.environ.get("BM_TEAM_IDS", "")) if x.strip()]
+
+
+def bm_team_targets():
+    if BM_TEAM_IDS:
+        return BM_TEAM_IDS
+    return [f"tg:{i}" for i in sorted(LANG_ADMINS)] if TELEGRAM_TOKEN else [f"wa:{i}" for i in sorted(LANG_ADMINS)]
+
+
+BM_ADMINS = {t.split(":", 1)[-1].lstrip("+") for t in bm_team_targets()}
+
+
+def _bm_chat_for(target):
+    kind, _, to = target.partition(":")
+    if not to:
+        kind, to = ("tg" if TELEGRAM_TOKEN else "wa"), kind
+    if kind == "tg":
+        return TelegramChat(int(to) if to.lstrip("-").isdigit() else to)
+    if BIRD_API_KEY:
+        return BirdChat("+" + to if to.isdigit() else to)
+    return WhatsAppChat(to.lstrip("+"))
+
+
+def bm_notify_team(text, media=None):
+    sent = 0
+    for t in bm_team_targets():
+        try:
+            ch = _bm_chat_for(t)
+            ch.text(text)
+            if media:
+                data, mime, fname = media
+                if (mime or "").startswith("image/") or data[:3] == b"\xff\xd8\xff" or data[:4] == b"\x89PNG":
+                    ch.photo(data, "📎 من الكليان")
+                else:
+                    ch.document(data, fname or "fichier.pdf")
+            sent += 1
+        except Exception:  # noqa: BLE001
+            app.logger.exception("bm notify")
+    if not sent:
+        raise RuntimeError("ما كاين حتى واحد فالفريق توصل بالإشعار")
+
+
+def bm_send_to_client(route, text):
+    cls = {"TelegramChat": TelegramChat, "WhatsAppChat": WhatsAppChat, "BirdChat": BirdChat}.get(route.get("cls"))
+    if not cls or not route.get("to"):
+        raise ValueError("route")
+    cls(route["to"]).text(text)
+
+
+def bm_route(ch, ids, staff, inp, admin=False):
+    """True إلا الـ skill ديال BM هو اللي جاوب (كليان، كوموند /bm، ولا أدمين فوضع BM)."""
+    try:
+        ids = [i for i in ids if i]
+        if shop.handle(ch, ids, staff, inp, admin=admin):  # المتجر: الطلبات والموافقة
+            return True
+        return bm_skill.handle(ch, ids, staff, inp, admin=admin)
+    except Exception as e:  # noqa: BLE001
+        app.logger.exception("bm")
+        log_event(f"bm error {type(e).__name__}: {str(e)[:150]}")
+        if staff:
+            return False
+        try:
+            ch.text("❌ وقع مشكل تقني صغير. عاود من بعد شوية.")
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
+
+def bm_input_tg(msg):
+    """الميساج ديال تيليغرام -> المدخل ديال bm_skill (التحميل كيتدار غير إلا احتاجيناه)."""
+    cap = msg.get("caption") or ""
+    if msg.get("voice") or msg.get("audio"):
+        a = msg.get("voice") or msg["audio"]
+        return {"voice": lambda: (tg_download(a["file_id"]), a.get("file_name") or "voice.ogg")}
+    if msg.get("photo"):
+        return {"text": cap, "media": lambda: (tg_download(msg["photo"][-1]["file_id"]), "image/jpeg", "photo.jpg")}
+    if msg.get("document"):
+        d = msg["document"]
+        return {"text": cap, "media": lambda: (tg_download(d["file_id"]), d.get("mime_type") or "",
+                                               d.get("file_name") or "")}
+    return {"text": msg.get("text") or ""}
+
+
+def bm_input_wa(msg, dl=None):
+    dl = dl or download_media
+    t = msg.get("type")
+    if t == "text":
+        return {"text": (msg.get("text") or {}).get("body", "")}
+    if t == "image":
+        im = msg.get("image") or {}
+        return {"text": im.get("caption") or "", "media": lambda: (*dl(im["id"]), "image.jpg")}
+    if t == "document":
+        d = msg.get("document") or {}
+        return {"text": d.get("caption") or "", "media": lambda: (*dl(d["id"]), d.get("filename") or "")}
+    if t == "audio":
+        au = msg.get("audio") or {}
+        return {"voice": lambda: (dl(au["id"])[0], "voice.ogg")}
+    return {"text": ""}
+
+
 def handle_message(msg, chat_cls=None, dl=None):
     chat_cls = chat_cls or WhatsAppChat
     dl = dl or download_media
@@ -2272,12 +2392,20 @@ def handle_message(msg, chat_cls=None, dl=None):
     if not sender:
         log_event("wa incoming بلا رقم وبلا BSUID")
         return
-    if ALLOWED_NUMBERS and not ({norm_phone(phone) if phone else "", bsuid} & ALLOWED_NUMBERS):
+    # BM Recovery: الكليان ديال الميطود كيمشيو للـ skill بوحدو، وما كيوصلوش للستوك
+    wa_ids = [f"wa:{norm_phone(phone)}" if phone else "", f"wa:{bsuid}" if bsuid else ""]
+    explicit = bool({norm_phone(phone) if phone else "", bsuid} & ALLOWED_NUMBERS)
+    staff = explicit or (not ALLOWED_NUMBERS and not bm_skill.is_client(wa_ids))
+    admin = staff and bool({norm_phone(phone) if phone else "", bsuid} & BM_ADMINS)
+    if bm_route(chat_cls(sender), wa_ids, staff, bm_input_wa(msg, dl), admin=admin):
+        return
+    if ALLOWED_NUMBERS and not explicit:
         log_event(f"wa REJECTED ...{sender[-4:]} (ماشي فـ ALLOWED_NUMBERS)")
         chat_cls(sender).text("⛔ ما عندكش الحق تستعمل هاد البوت.\n"
                   + (f"الرقم ديالك: {phone}\n" if phone else "")
                   + (f"الـ ID ديالك: {bsuid}\n" if bsuid else "")
-                  + "زيد واحد منهم فـ ALLOWED_NUMBERS فـ Render.")
+                  + "زيد واحد منهم فـ ALLOWED_NUMBERS فـ Render."
+                  + BM_HINT)
         return
     ch = chat_cls(sender)
 
@@ -2327,6 +2455,11 @@ def transcribe(data, filename="voice.ogg"):
     return (r.json().get("text") or "").strip()
 
 
+bm_skill.configure(kv=kv, kv_put=kv_put, claude=claude, log=log_event, transcribe=transcribe,
+                   notify_team=bm_notify_team, send_to_client=bm_send_to_client)
+shop.configure(public_url=PUBLIC_URL, log=log_event)
+
+
 def on_voice(ch, data, filename="voice.ogg"):
     ch.typing()
     text = transcribe(data, filename)
@@ -2348,9 +2481,13 @@ def handle_telegram(msg):
     chat_id = msg["chat"]["id"]
     user_id = str(msg.get("from", {}).get("id", ""))
     ch = TelegramChat(chat_id)
-    if user_id not in ALLOWED_TELEGRAM_IDS and str(chat_id) not in ALLOWED_TELEGRAM_IDS:
+    staff = user_id in ALLOWED_TELEGRAM_IDS or str(chat_id) in ALLOWED_TELEGRAM_IDS
+    # BM Recovery: الكليان ديال الميطود كيمشيو للـ skill بوحدو، وما كيوصلوش للستوك
+    if bm_route(ch, [f"tg:{user_id}"] if user_id else [], staff, bm_input_tg(msg), admin=staff and user_id in BM_ADMINS):
+        return
+    if not staff:
         ch.text(f"⛔ ما عندكش الحق تستعمل هاد البوت.\nالـ ID ديالك: {user_id}\n"
-                "إلا كنتي انت المول، زيدو فـ ALLOWED_TELEGRAM_IDS فـ Render.")
+                "إلا كنتي انت المول، زيدو فـ ALLOWED_TELEGRAM_IDS فـ Render." + BM_HINT)
         return
 
     if db.enabled() and not kv(f"unpinned:{chat_id}"):
@@ -2503,6 +2640,51 @@ def bird_file(tok, name):
     ctype = ext_types.get(os.path.splitext(item[1])[1].lower()) or mimetypes.guess_type(item[1])[0]
     return item[0], 200, {"Content-Type": ctype or "application/octet-stream",
                           "Content-Disposition": f'attachment; filename="{item[1]}"'}
+
+
+# ---------- التحميل ديال المتجر: كل رابط كيخدم مرة وحدة ----------
+DL_PAGE = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>{title}</title><style>
+body{{margin:0;background:#0F0B24;color:#F4F1FF;font-family:Tahoma,Arial,sans-serif;display:grid;place-items:center;min-height:100vh}}
+.b{{background:#1A1440;border-radius:22px;padding:28px 24px;max-width:420px;margin:16px;text-align:center}}
+h1{{font-size:21px;margin:0 0 10px}}p{{color:#C9C4E3;line-height:1.7;margin:8px 0}}
+button{{background:#FF4D6D;color:#fff;border:0;border-radius:14px;padding:15px 26px;font-size:18px;font-weight:700;cursor:pointer;margin-top:12px;width:100%}}
+small{{color:#A9A3C9}}</style></head><body><div class="b">{body}</div></body></html>"""
+
+
+def dl_page(title, body, code=200):
+    from markupsafe import escape
+    return DL_PAGE.format(title=escape(title), body=body), code, {"Content-Type": "text/html; charset=utf-8",
+                                                                   "Cache-Control": "no-store",
+                                                                   "X-Robots-Tag": "noindex"}
+
+
+@app.get("/dl/<tok>")
+def dl_landing(tok):
+    """صفحة فيها البوطونة: المعاينات ديال واتساب/تيليغرام كيحلو هاد الصفحة بلا ما يحرقو الرابط."""
+    from markupsafe import escape
+    info = shop.link_info(tok)
+    if not info:
+        return dl_page("رابط غير صالح", "<h1>❌ الرابط غير صالح</h1><p>راسلنا على واتساب لنساعدك.</p>", 404)
+    if info.get("used"):
+        return dl_page("تم التحميل", "<h1>✅ تم استعمال هذا الرابط</h1><p>كل رابط يعمل مرة واحدة فقط. إذا لم يكتمل التحميل، راسلنا على واتساب لنرسل لك رابطاً جديداً.</p>", 410)
+    if time.time() > float(info.get("expires") or 0):
+        return dl_page("انتهت الصلاحية", "<h1>⌛ انتهت صلاحية الرابط</h1><p>راسلنا على واتساب لنرسل لك رابطاً جديداً.</p>", 410)
+    name = escape(shop.PRODUCTS.get(info["pid"], {}).get("name", "الملف"))
+    return dl_page("تحميل", f"<h1>📦 {name}</h1><p>اضغط على الزر لتحميل الملف.<br><b>الرابط يعمل مرة واحدة فقط</b>، فاحفظ الملف على جهازك.</p>"
+                   f'<form method="post"><button type="submit">تحميل الملف</button></form><p><small>{escape(shop.SHOP_NAME)}</small></p>')
+
+
+@app.post("/dl/<tok>")
+def dl_get(tok):
+    status, data, fname = shop.consume(tok)
+    if status == "ok":
+        return data, 200, {"Content-Type": file_mime(fname), "Content-Disposition": f'attachment; filename="{fname}"',
+                           "Cache-Control": "no-store"}
+    if status == "error":
+        return dl_page("خطأ مؤقت", "<h1>⚠️ تعذّر تحميل الملف الآن</h1><p>الرابط ما زال صالحاً. أعد المحاولة بعد دقيقة، أو راسلنا على واتساب.</p>", 503)
+    return dl_landing(tok)
 
 
 @app.post("/telegram")
