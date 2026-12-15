@@ -3,9 +3,9 @@ BM Recovery skill: مساعد استرجاع حسابات Meta Business Manager 
 
 كيفاش خدام:
   - الكليان (ماشي فـ ALLOWED_TELEGRAM_IDS / ALLOWED_NUMBERS) كيتفعلو بـ:  /bm الكود
-    من بعد، كل ميساج ديالهم كيمشي لهاد الـ skill بوحدو: ما كيوصلوش لحتى أداة ولا داتا ديال الستوك.
+    من بعد، كل ميساج ديالهم كيمشي لهاد الـ skill بوحدو.
   - الأدمين (اللي فـ ALLOWED) يقدر:
-      /bm            يدخل لوضع BM (يجرب ولا يعاون كليان)، و /bm off باش يرجع للستوك
+      /bm            يدخل لوضع BM (يجرب المساعد)، و /bm off باش يخرج منو
       /bm_code [N]   يصاوب N كود جديد (كل كود كيتستعمل مرة وحدة)
       /bm_clients    يشوف الكليان المفعلين
       /bm_revoke ID  يحيد كليان
@@ -611,10 +611,10 @@ def chat(ch, uid, text, media=None):
 
 
 # =====================================================================
-# المدخل: app.py كيعيط لـ handle() قبل ما يرفض ولا يدوز للستوك
+# المدخل: app.py كيعيط لـ handle() (من بعد shop.handle)
 # =====================================================================
 ADMIN_HELP = ("🛟 BM Recovery (أدمين):\n"
-              "/bm — دخل لوضع BM (جرب المساعد)\n/bm off — رجع للستوك\n"
+              "/bm — دخل لوضع BM (جرب المساعد)\n/bm off — خرج من وضع BM\n"
               "/bm_code [عدد] — كودات جداد للكليان (كل كود مرة وحدة)\n"
               "/bm_clients — الكليان المفعلين\n/bm_revoke ID — حيد كليان\n"
               "/bm_cases — الكليان اللي عند الفريق\n/bm_reply UID النص — جاوب كليان\n"
@@ -633,7 +633,7 @@ def handle(ch, ids, staff, inp, admin=False):
     """
     ch: الشات (TelegramChat / WhatsAppChat / BirdChat)
     ids: الـ IDs ديال المرسل بالبادئة: «tg:ID» لتيليغرام، «wa:النمرة» و«wa:BSUID» لواتساب
-    staff: واش من الناس اللي عندهم الحق فالبوت ديال الستوك
+    staff: واش هو من الفريق (فهاد البوت: نفس الشي بحال admin)
     admin: واش من الفريق ديال BM (BM_TEAM_IDS، ولا LANG_ADMINS): غير هو اللي عندو كوموندات /bm_...
     inp: {"text": str, "media": callable -> (bytes, mime, filename), "voice": callable -> (bytes, filename)}
     كيرجع True إلا هاد الـ skill هو اللي جاوب.
@@ -645,7 +645,7 @@ def handle(ch, ids, staff, inp, admin=False):
     cmd, arg = _cmd(text)
 
     if staff and not admin:
-        return False  # خدامة الستوك: البوت عادي، بلا كوموندات BM
+        return False
     if staff:
         uid = "staff:" + (ids[0] if ids else ch.key)
         if cmd == "/bm_code":
@@ -689,10 +689,10 @@ def handle(ch, ids, staff, inp, admin=False):
         if cmd == "/bm":
             if arg.lower() in ("off", "stop", "خرج"):
                 _kv_put(f"bm_mode:{ch.key}", False)
-                _say(ch, "↩️ رجعنا للستوك.")
+                _say(ch, "↩️ خرجنا من وضع BM.")
             else:
                 _kv_put(f"bm_mode:{ch.key}", True)
-                _say(ch, "🛟 وضع BM مشعول. كتب ليا كيف كيكتب الكليان. /bm off باش ترجع للستوك.\n\n" + ADMIN_HELP)
+                _say(ch, "🛟 وضع BM مشعول. كتب ليا كيف كيكتب الكليان. /bm off باش تخرج.\n\n" + ADMIN_HELP)
             return True
         if not _kv(f"bm_mode:{ch.key}", False):
             return False

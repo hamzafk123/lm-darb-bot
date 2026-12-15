@@ -74,9 +74,7 @@ def env(monkeypatch):
     wa_out = []
     monkeypatch.setattr(app, "send_text", lambda to, body: wa_out.append((to, body)))
     monkeypatch.setattr(app, "send_document", lambda to, data, fn: wa_out.append((to, "DOC " + fn)))
-    stock = []
-    monkeypatch.setattr(app, "on_chat", lambda ch, text: stock.append(text))
-    monkeypatch.setattr(app, "delete_data", lambda ch, what: stock.append(("DELETE", what)))
+    stock = []  # ما بقاش ستوك فالبوت: كتبقى خاوية ديما
     monkeypatch.setattr(app, "tg_download", lambda fid: b"\x89PNG\r\n\x1a\n" + b"0" * 20)
     shop.configure(public_url="https://bot.test", log=lambda t: None)
     store["shop_files"] = {"2": "DRIVE_ID_PACK_1_xxxxxxxxxx", "3": "DRIVE_ID_PACK_2_xxxxxxxxxx"}
@@ -103,9 +101,9 @@ def last_text(env, user=None):
 
 
 # ---------- الوصول ----------
-def test_stranger_rejected_with_hint_and_no_ai(env):
+def test_stranger_gets_store_intro_and_no_ai(env):
     tg(555, "salam")
-    assert "ما عندكش الحق" in last_text(env)
+    assert "RedBall Store" in last_text(env)
     assert "/bm" in last_text(env)
     assert env.claude.calls == []
 
@@ -150,13 +148,6 @@ def test_client_chat_uses_bm_tools_only(env):
     assert "BM Recovery Blueprint" in call["system"][0]["text"]
     assert "Business Support Home" in call["system"][0]["text"]
     assert last_text(env, 557) == "جواب"
-
-
-def test_client_stock_commands_never_run(env):
-    tg(557, "/bm MASTER-CODE")
-    for c in ("/reset", "/reset_inv", "/3sa", "/speed", "/wolof"):
-        tg(557, c)
-    assert env.stock == []
 
 
 def test_send_pack_tool_sends_one_time_link(env):
@@ -228,13 +219,13 @@ def test_revoke(env):
     tg(111, "/bm_revoke 557")
     assert bm_skill.client_uid(["tg:557"]) is None
     tg(557, "سلام")
-    assert "ما عندكش الحق" in last_text(env, 557)
+    assert "RedBall Store" in last_text(env, 557)
 
 
 # ---------- الأدمين ----------
-def test_staff_normal_flow_untouched(env):
-    tg(111, "شحال باقي ديال الفرماج؟")
-    assert env.stock == ["شحال باقي ديال الفرماج؟"]
+def test_admin_plain_text_gets_help(env):
+    tg(111, "سلام")
+    assert "/ok RB-X" in last_text(env, 111) and "/bm_code" in last_text(env, 111)
     assert env.claude.calls == []
 
 
@@ -245,8 +236,9 @@ def test_staff_bm_mode_toggle(env):
     tg(111, "/reset")  # فوضع BM: كيمسح غير الهضرة ديال BM، ماشي الستوك
     assert env.stock == []
     tg(111, "/bm off")
-    tg(111, "الستوك")
-    assert env.stock == ["الستوك"]
+    calls = len(env.claude.calls)
+    tg(111, "سلام")
+    assert len(env.claude.calls) == calls and "/orders" in last_text(env, 111)
 
 
 def test_staff_clients_list(env):
@@ -317,9 +309,8 @@ def test_whatsapp_client_flow(env, monkeypatch):
     env.claude.script = [tool_msg("send_pack", {"lang": "arabic"}), text_msg("ها هو")]
     wa("بغيت الـ PDF", "212611111111")
     assert any(k == "text" and "https://bot.test/dl/" in b for k, b in out)
-    assert env.stock == []
-    wa("الستوك", "212600000001")  # الأدمين ديال واتساب
-    assert env.stock == ["الستوك"]
+    wa("/orders", "212600000009")  # الأدمين فواتساب (BM_TEAM_IDS)
+    assert "ما كاين حتى طلب" in out[-1][1]
 
 
 def test_pdf_mime(monkeypatch):
@@ -356,11 +347,12 @@ def test_knowledge_links_are_official():
 
 
 # ---------- الفريق (الباك 2) ----------
-def test_non_admin_staff_has_no_bm_commands(env):
+def test_non_admin_has_no_admin_commands(env):
     tg(222, "/bm_code 3")
-    tg(222, "/bm")
-    assert env.stock == ["/bm_code 3", "/bm"]
-    assert not any("BM-" in b for _, b in env.sent.texts)
+    tg(222, "/bm_clients")
+    tg(222, "/orders")
+    assert not any("BM-" in b or "الكليان المفعلين" in b for _, b in env.sent.texts)
+    assert "RedBall Store" in last_text(env, 222)
 
 
 def team_texts(env):
@@ -551,11 +543,12 @@ def test_general_inquiry_ack_once(env):
     assert wa_texts(env)[-1] == "👤 الفريق: الثمن 99 د.م."
 
 
-def test_telegram_strangers_unchanged(env):
+def test_telegram_strangers_get_intro(env):
     tg(777, "/start")
-    assert "ما عندكش الحق" in last_text(env, 777)
+    assert "RedBall Store" in last_text(env, 777) and "(ID: 777)" in last_text(env, 777)
 
 
-def test_restaurant_staff_whatsapp_untouched(env):
-    wa_msg(env, "شحال باقي ديال الدجاج؟", phone="212600000001")
-    assert env.stock == ["شحال باقي ديال الدجاج؟"]
+def test_no_stock_features_left():
+    src = open(os.path.join(os.path.dirname(app.__file__), "app.py")).read()
+    for gone in ("process_inventory", "openpyxl", "consumption", "fb_post", "nemotron", "/dash", "/agent/ask"):
+        assert gone not in src, gone
