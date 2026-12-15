@@ -75,6 +75,8 @@ def env(monkeypatch):
     monkeypatch.setattr(app, "send_text", lambda to, body: wa_out.append((to, body)))
     monkeypatch.setattr(app, "send_document", lambda to, data, fn: wa_out.append((to, "DOC " + fn)))
     stock = []  # ما بقاش ستوك فالبوت: كتبقى خاوية ديما
+    drive_names = {}
+    monkeypatch.setattr(shop, "probe_file", lambda fid: drive_names.get(fid, ("Pack-2-BM-Recovery-Premium-English-Arabic.zip", 1172939, None)))
     shop.configure(public_url="https://bot.test", log=lambda t: None)
     store["shop_files"] = {"2": "DRIVE_ID_PACK_1_xxxxxxxxxx", "3": "DRIVE_ID_PACK_2_xxxxxxxxxx"}
     fetched = []
@@ -542,6 +544,7 @@ def test_shop_file_command_and_drive_ids(env):
     assert env.store["shop_files"]["3"] == "1L8pnonuQ3lM4dWKM9CZRlB9KWhtbQt26"
     assert shop.drive_id("https://drive.google.com/uc?export=download&id=1-Epjb0YCboBQWfLqrv06a2eVYGqc7fNF") == \
         "1-Epjb0YCboBQWfLqrv06a2eVYGqc7fNF"
+    assert "✅ #3" in last_text(env, 111) and "Pack-2-BM-Recovery" in last_text(env, 111)
     say(111, "/shop_files")
     assert "#3" in last_text(env, 111)
     say(111, "/orders")
@@ -675,3 +678,35 @@ def test_problems_are_reported_to_admin(env, monkeypatch):
     assert "drive 403" in team_texts(env)[-1]
     c.post(f"/dl/{tok}")  # نفس المشكل: ما كيعاودش يعلم
     assert sum("drive 403" in b for b in team_texts(env)) == 1
+
+
+def test_shop_file_refuses_wrong_or_private_files(env, monkeypatch):
+    """بحال اللي وقع: فيشي Excel تربط بالباك 2 بالغلط، وما كانش مشارك."""
+    monkeypatch.setattr(shop, "probe_file", lambda fid: ("Pack  3 Gestion Restaurant Cafe.xlsx", 20859, None))
+    say(111, "/shop_file 3 https://drive.google.com/file/d/1i-_IVpQJWZc1UYXGHhA5HDwbqQt-Yqyp/view")
+    assert "ما ربطتش #3" in last_text(env, 111) and ".xlsx" in last_text(env, 111) and "#1 Pack Gestion" in last_text(env, 111)
+    assert env.store["shop_files"]["3"] == "DRIVE_ID_PACK_2_xxxxxxxxxx"
+    monkeypatch.setattr(shop, "probe_file", lambda fid: (None, 0, "الفيشي ما مشاركش"))
+    say(111, "/shop_file 1 https://drive.google.com/file/d/1mtS58wcxKzCyK9W5xfb5rW4y3DEIjXdd/view")
+    assert "ما مشاركش" in last_text(env, 111) and "1" not in env.store["shop_files"]
+    monkeypatch.setattr(shop, "probe_file", lambda fid: ("Pack-Gestion-Restaurant-Cafe.zip", 74758, None))
+    say(111, "/shop_file 1 https://drive.google.com/file/d/1mtS58wcxKzCyK9W5xfb5rW4y3DEIjXdd/view")
+    assert "✅ #1" in last_text(env, 111) and env.store["shop_files"]["1"] == "1mtS58wcxKzCyK9W5xfb5rW4y3DEIjXdd"
+    say(111, "/shop_file 3 https://drive.google.com/file/d/1mtS58wcxKzCyK9W5xfb5rW4y3DEIjXdd/view")
+    assert "مربوط ديجا بـ #1" in last_text(env, 111)
+    say(111, "/shop_file 9 https://drive.google.com/file/d/1mtS58wcxKzCyK9W5xfb5rW4y3DEIjXdd/view")
+    assert "ما كاينش هاد المنتج" in last_text(env, 111)
+
+
+def test_probe_file_reads_drive_headers(monkeypatch):
+    class R:
+        def __init__(self, code, ctype, cd=""):
+            self.status_code, self.headers = code, {"Content-Type": ctype, "Content-Disposition": cd, "Content-Length": "74758"}
+
+        def close(self):
+            pass
+    monkeypatch.setattr(shop.requests, "get", lambda *a, **k: R(200, "application/octet-stream",
+                                                               'attachment; filename="Pack-Gestion-Restaurant-Cafe.zip"'))
+    assert shop.probe_file("x") == ("Pack-Gestion-Restaurant-Cafe.zip", 74758, None)
+    monkeypatch.setattr(shop.requests, "get", lambda *a, **k: R(200, "text/html; charset=utf-8"))
+    assert "ما مشاركش" in shop.probe_file("x")[2]

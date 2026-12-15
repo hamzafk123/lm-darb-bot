@@ -78,14 +78,51 @@ def drive_id(link):
     return m.group(1) if m else None
 
 
+def probe_file(fid):
+    """كيشوف الفيشي فدرايف بلا ما يحملو كامل. كيرجع (السمية، الحجم، الغلط)."""
+    try:
+        r = requests.get("https://drive.google.com/uc", params={"export": "download", "id": fid, "confirm": "t"},
+                         timeout=60, allow_redirects=True, stream=True)
+    except Exception as e:  # noqa: BLE001
+        return None, 0, f"ما قدرتش نوصل لدرايف ({str(e)[:60]})"
+    try:
+        if r.status_code != 200 or "text/html" in r.headers.get("Content-Type", ""):
+            return None, 0, "الفيشي ما مشاركش، ولا الرابط غالط. فدرايف: Share ← General access ← Anyone with the link"
+        cd = r.headers.get("Content-Disposition", "")
+        m = re.search(r"filename\*=UTF-8''([^;]+)", cd) or re.search(r'filename="?([^";]+)', cd)
+        name = requests.utils.unquote(m.group(1)) if m else ""
+        return name, int(r.headers.get("Content-Length") or 0), None
+    finally:
+        r.close()
+
+
+def _products_list():
+    return "\n".join(f"#{k} {p['name']} ({p['file']})" for k, p in PRODUCTS.items())
+
+
 def set_file(pid, link):
+    """كيربط فيشي ديال درايف بمنتج، من بعد ما يتأكد بلي مشارك وبلي نوعو هو اللي خاص. كيرجع (ok, الميساج)."""
     fid = drive_id(link)
-    if pid not in PRODUCTS or not fid:
-        return None
+    if pid not in PRODUCTS:
+        return False, "⚠️ ما كاينش هاد المنتج. المنتجات:\n" + _products_list()
+    if not fid:
+        return False, "كتب: /shop_file 2 https://drive.google.com/file/d/…"
+    p = PRODUCTS[pid]
     files = dict(_kv("shop_files", {}) or {})
+    other = [k for k, v in files.items() if v == fid and k != pid]
+    if other:
+        return False, f"⚠️ ما ربطتش: هاد الفيشي مربوط ديجا بـ #{other[0]} ({PRODUCTS[other[0]]['name']})."
+    name, size, err = probe_file(fid)
+    if err:
+        return False, f"⚠️ ما ربطتش #{pid}: {err}"
+    want = os.path.splitext(p["file"])[1].lower()
+    if name and os.path.splitext(name)[1].lower() != want:
+        return False, (f"⚠️ ما ربطتش #{pid} ({p['name']}): الفيشي «{name}» ماشي {want}.\n"
+                       f"تأكد من النمرة ديال المنتج:\n" + _products_list())
     files[pid] = fid
     _kv_put("shop_files", files)
-    return fid
+    _log(f"file {pid} -> {fid[:10]} {name}")
+    return True, f"✅ #{pid} {p['name']} ← {name or fid[:10] + '…'}" + (f" ({size // 1024} KB)" if size else "")
 
 
 def fetch_file(pid):
@@ -396,8 +433,10 @@ def _admin(ch, text):
         return True
     if head == "/shop_file":
         parts = t.split()
-        fid = set_file(parts[1], parts[2]) if len(parts) >= 3 else None
-        _say(ch, f"✅ #{parts[1]} مربوط ({fid[:10]}…)" if fid else "كتب: /shop_file 2 https://drive.google.com/file/d/…")
+        if len(parts) < 3:
+            _say(ch, "كتب: /shop_file رقم_المنتج رابط_درايف\n" + _products_list())
+            return True
+        _say(ch, set_file(parts[1].lstrip("#"), parts[2])[1])
         return True
     if head == "/shop_files":
         _say(ch, files_text())
