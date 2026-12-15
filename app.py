@@ -244,7 +244,7 @@ class BirdChat:
         if _closed(r):
             raise WindowClosed(self.to)
         if not r.ok:
-            self.text(f"❌ ما قدرتش نصيفط {filename}")
+            self.text(f"❌ تعذّر إرسال {filename}")
         return None
 
     def photo(self, data, caption=""):
@@ -255,7 +255,7 @@ class BirdChat:
         if _closed(r):
             raise WindowClosed(self.to)
         if not r.ok:
-            self.text("❌ ما قدرتش نصيفط التصويرة")
+            self.text("❌ تعذّر إرسال الصورة")
 
     def button(self, body, label, url):
         r = bird_send(self.to, {"interactive": {"type": "cta_url", "body_text": body[:1024],
@@ -465,7 +465,7 @@ def bm_route(ch, ids, staff, inp, admin=False):
         if staff:
             return False
         try:
-            ch.text("❌ وقع مشكل تقني صغير. عاود من بعد شوية.")
+            ch.text("❌ حدث خلل تقني بسيط. أعد المحاولة بعد قليل من فضلك.")
         except Exception:  # noqa: BLE001
             pass
         return True

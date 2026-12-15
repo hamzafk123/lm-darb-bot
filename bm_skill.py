@@ -201,8 +201,10 @@ SYSTEM = """نتا «مساعد BM»، المساعد ديال الميطود Th
    الفريق ما كيدخلش للحساب ديال الكليان، ما كيطلبش كلمة السر ولا الكودات، وما يقدرش يضمن رفع الحظر: الكليان هو اللي كيكليكي Submit من الحساب ديالو.
 
 الأسلوب:
-- جاوب بنفس اللغة ديال الكليان (الدارجة افتراضيا، ولا English/Français/العربية إلا كتب بيها). خلي سميات البوطونات بالإنجليزية كيف كيبانو فـ Meta.
-- هادي ميساجات تيليغرام/واتساب: نص عادي، بلا Markdown (بلا ** ولا # ولا جداول)، لوائح مرقمة قصيرة. الجواب العادي ما يفوتش 1200 حرف، إلا الطلبات (appeal) اللي كتكتب.
+- جاوب بنفس اللغة اللي كتب بيها الكليان: الدارجة، العربية، Français ولا English. إلا ما بانتش اللغة، جاوب بالعربية الفصحى البسيطة. خلي سميات البوطونات بالإنجليزية كيف كيبانو فـ Meta.
+- كون ديما مؤدب ومحترف بحال موظف ديال خدمة الزبناء: رحّب بيه، شكرو، وخاطبو باحترام. ما تكتبش بحال إلا كتهضر مع صاحبك.
+- بالدارجة: دارجة نقية ومهذبة (عافاك، الله يحفظك، مرحبا بيك)، بلا كلمات زنقاوية ولا فرنسية مدرّجة: «أرسل» ماشي «صيفط»، «اضغط على» ماشي «كليكي»، «لقطة شاشة» ماشي «سكرين». ما تكتبش بالحروف اللاتينية ولا بالأرقام (3، 7، 9).
+- هادي ميساجات واتساب: نص عادي، بلا Markdown (بلا ** ولا # ولا جداول)، لوائح مرقمة قصيرة. الجواب العادي ما يفوتش 1200 حرف، إلا الطلبات (appeal) اللي كتكتب.
 - إلا السؤال برا الموضوع ديال حسابات Meta والإعلانات، قول بلطف بلي نتا مختص فاسترجاع حسابات Meta، ورجعو للموضوع.
 """
 
@@ -242,11 +244,11 @@ HANDOFF_TOOL = {
 }
 TOOLS = [SEND_PACK_TOOL, SAVE_CASE_TOOL, HANDOFF_TOOL]
 
-WELCOME = ("👋 مرحبا بيك فالدعم المميز ديال The BM Recovery Blueprint.\n\n"
-           "قول ليا شنو وقع للحساب ديالك، ولا صيفط ليا سكرين ديال Business Support Home › Account status overview، "
-           "ونقولك الخطوة الجاية ونكتب معاك طلب المراجعة. وإلا بغيتي الفريق ديالنا يتكلف بالملف ديالك، قول ليا «بغيت الفريق».\n\n"
-           "كوموندات: /pack (الدليل PDF)، /case (الملف ديالك)، /reset (هضرة جديدة).\n"
-           "⚠️ عمرك تصيفط ليا ولا لشي واحد كلمة السر، كودات 2FA ولا تصويرة البطاقة.")
+WELCOME = ("👋 مرحباً بك في الدعم المميز لـ The BM Recovery Blueprint.\n\n"
+           "أخبرنا بما حدث لحسابك، أو أرسل لقطة شاشة من Business Support Home › Account status overview، "
+           "وسنحدد معك الخطوة التالية ونكتب طلب المراجعة. وإذا أردت أن يتكفّل فريقنا بملفك، اكتب «أريد الفريق».\n\n"
+           "الأوامر: /pack (الدليل PDF)، /case (ملفك)، /reset (محادثة جديدة).\n"
+           "⚠️ لا ترسل أبداً كلمة السر أو رموز 2FA أو صورة بطاقة الهوية، لا لنا ولا لأي أحد.")
 
 
 # =====================================================================
@@ -325,14 +327,14 @@ def activate(uid, code):
     raw = (code or "").strip()
     code = raw.upper().replace(" ", "")
     if not code:
-        return False, "صيفط: /bm الكود ديالك (الكود اللي جاك ملي شريتي The BM Recovery Blueprint)."
+        return False, "من فضلك أرسل: /bm متبوعاً بالرمز الذي وصلك عند شراء The BM Recovery Blueprint."
     via = None
     with _store_lock:
         codes = dict(_kv("bm_codes", {}) or {})
         item = codes.get(code)
         if item is not None:
             if item.get("used_by") and item["used_by"] != uid:
-                return False, "⛔ هاد الكود تستعمل من قبل. إلا كان ديالك، تواصل مع البائع."
+                return False, "⛔ هذا الرمز استُعمل من قبل. إذا كان رمزك، تواصل معنا وسنساعدك."
             item["used_by"] = uid
             item["used_on"] = f"{datetime.now():%Y-%m-%d %H:%M}"
             codes[code] = item
@@ -343,17 +345,17 @@ def activate(uid, code):
     if via is None:
         g = _gumroad_check(raw)
         if g is None:
-            return False, "⏳ ما قدرتش نتأكد من الكود دابا. عاود من بعد شوية."
+            return False, "⏳ تعذّر التحقق من الرمز الآن. أعد المحاولة بعد قليل من فضلك."
         if g:
             via = "gumroad"
     if via is None:
-        return False, "⛔ الكود ماشي صحيح. تأكد منو (بحال BM-XXXX-XXXX) ولا تواصل مع البائع."
+        return False, "⛔ الرمز غير صحيح. تأكد منه (مثل BM-XXXX-XXXX) أو تواصل معنا."
     with _store_lock:
         clients = _clients()
         clients[uid] = {"since": f"{datetime.now():%Y-%m-%d %H:%M}", "via": via}
         _kv_put("bm_clients", clients)
     _log(f"activated {uid[-4:]} via {via.split(':')[0]}")
-    return True, "✅ تفعّل الحساب ديالك.\n\n" + WELCOME
+    return True, "✅ تم تفعيل حسابك.\n\n" + WELCOME
 
 
 def revoke(uid):
@@ -407,15 +409,15 @@ def _deadline(case, today=None):
     today = today or date.today()
     end = day + timedelta(days=180)
     left = (end - today).days
-    return f"180 يوم من تاريخ الحظر: {end:%Y-%m-%d} ({'باقي ' + str(left) + ' يوم' if left >= 0 else 'فاتت'})"
+    return f"مهلة 180 يوماً من تاريخ الحظر: {end:%Y-%m-%d} ({'بقي ' + str(left) + ' يوماً' if left >= 0 else 'انتهت'})"
 
 
 def case_text(uid):
     case = get_case(uid)
     if not case:
-        return "ما كاين حتى ملف محفوظ باقي."
+        return "لا يوجد ملف محفوظ بعد."
     names = {"asset_type": "الحساب", "asset_id": "ID", "restricted_on": "تاريخ الحظر", "reason": "السبب",
-             "status": "الحالة", "last_action": "آخر خطوة", "notes": "ملاحظات", "updated": "آخر تحديث"}
+             "status": "الحالة", "last_action": "آخر إجراء", "notes": "ملاحظات", "updated": "آخر تحديث"}
     lines = [f"{names[k]}: {case[k]}" for k in names if case.get(k)]
     dl = _deadline(case)
     if dl:
@@ -463,7 +465,7 @@ def send_pack(ch, uid, lang="both"):
         _notify(f"⚠️ {uid} طلب الدليل ولكن الفيشي #{pid} ما مربوطش: /shop_file {pid} رابط_درايف")
         return "الفيشي ما مربوطش دابا: قول للكليان بلي الفريق غادي يصيفطو ليه قريب."
     link = shop.make_link(pid, uid, "bm")
-    _say(ch, f"📦 {shop.PRODUCTS[pid]['name']}:\n{link}\n\n⚠️ الرابط كيخدم مرة وحدة وصالح {shop.LINK_HOURS} ساعة.")
+    _say(ch, f"📦 {shop.PRODUCTS[pid]['name']}:\n{link}\n\n⚠️ الرابط يعمل مرة واحدة فقط وصالح {shop.LINK_HOURS} ساعة.")
     return "تصيفط الرابط للكليان."
 
 
@@ -574,7 +576,7 @@ def chat(ch, uid, text, media=None):
     if media:
         block = _media_block(*media)
         if block is None:
-            _say(ch, "صيفط تصويرة (سكرين) ولا PDF، ولا كتب ليا شنو وقع.")
+            _say(ch, "أرسل صورة (لقطة شاشة) أو ملف PDF، أو اكتب لنا ما حدث.")
             return
         content.append(block)
         note = ("[📎 صيفط " + ("PDF" if block["type"] == "document" else "سكرين") + "] " + note).strip()
@@ -676,7 +678,7 @@ def handle(ch, ids, staff, inp, admin=False):
                 _say(ch, "كتب: /bm_done UID")
                 return True
             _team_release(arg)
-            _send_client(arg, "🤖 رجعتي للمساعد الأوتوماتيكي. إلا احتاجيتي الفريق عاود، قول ليا «بغيت الفريق».")
+            _send_client(arg, "🤖 عدت الآن إلى المساعد الآلي. إذا احتجت الفريق مرة أخرى، اكتب «أريد الفريق».")
             _say(ch, f"✅ {arg} رجع للمساعد.")
             return True
         if cmd == "/bm_cases":
@@ -704,7 +706,7 @@ def handle(ch, ids, staff, inp, admin=False):
             if not ids:
                 return False
             if _bump(f"bm_fail:{ids[0]}", 10) and arg:
-                _say(ch, "⛔ بزاف ديال المحاولات اليوم. عاود غدا ولا تواصل مع البائع.")
+                _say(ch, "⛔ محاولات كثيرة اليوم. أعد المحاولة غداً أو تواصل معنا.")
                 return True
             ok, m = activate(ids[0], arg)
             if ok:
@@ -716,7 +718,7 @@ def handle(ch, ids, staff, inp, admin=False):
     if _kv(f"bm_route:{uid}", None) != route:
         _kv_put(f"bm_route:{uid}", route)
     if cmd == "/bm":
-        _say(ch, "✅ الحساب ديالك مفعل. كتب ليا شنو وقع، ولا صيفط سكرين.")
+        _say(ch, "✅ حسابك مفعّل. اكتب لنا ما حدث، أو أرسل لقطة شاشة.")
         return True
     if in_team(uid) and cmd not in ("/pack", "/case"):
         return _to_team(ch, uid, inp)
@@ -740,10 +742,10 @@ def _to_team(ch, uid, inp):
     ok = _notify(f"💬 {uid}:\n{text or '[📎 ملف]'}\n\nجاوب: /bm_reply {uid} النص", media)
     now = time.time()
     if not ok:
-        _say(ch, "⏳ الفريق ما توصلش بالميساج دابا. عاود صيفطو من بعد شوية.")
+        _say(ch, "⏳ تعذّر إيصال رسالتك إلى الفريق الآن. أعد إرسالها بعد قليل من فضلك.")
     elif now - float(_kv(f"bm_ack:{uid}", 0) or 0) > TEAM_ACK_EVERY:
         _kv_put(f"bm_ack:{uid}", now)
-        _say(ch, "📨 وصل للفريق. غادي يجاوبوك هنا فنفس الشات.")
+        _say(ch, "📨 وصلت رسالتك إلى الفريق، وسيرد عليك هنا في نفس المحادثة.")
     return True
 
 
@@ -755,14 +757,14 @@ def _converse(ch, uid, cmd, inp, limit):
         send_pack(ch, uid, "both")
         return True
     if cmd == "/case":
-        _say(ch, "📁 الملف ديالك:\n" + case_text(uid))
+        _say(ch, "📁 ملفك:\n" + case_text(uid))
         return True
     if cmd == "/reset":
         _kv_put(f"bm_hist:{uid}", [])
-        _say(ch, "🧹 بدينا هضرة جديدة (الملف ديالك باقي محفوظ).")
+        _say(ch, "🧹 بدأنا محادثة جديدة (ملفك ما زال محفوظاً).")
         return True
     if limit and _over_limit(uid):
-        _say(ch, "⏳ وصلتي للحد ديال الميساجات ديال اليوم. نكملو غدا إن شاء الله.")
+        _say(ch, "⏳ وصلت إلى الحد اليومي للرسائل. نكمل غداً إن شاء الله.")
         return True
     text = inp.get("text") or ""
     media = None
@@ -773,17 +775,17 @@ def _converse(ch, uid, cmd, inp, limit):
                 data, fname = inp["voice"]()
                 said = tr(data, fname) if tr else None
                 if not said:
-                    _say(ch, "🎤 ما قدرتش نسمع الأوديو. كتب ليا 3afak.")
+                    _say(ch, "🎤 تعذّر فهم الرسالة الصوتية. اكتب لنا من فضلك.")
                     return True
                 _say(ch, f"🎤 {said}")
                 text = said
             elif inp.get("media"):
                 media = inp["media"]()
             if not text.strip() and not media:
-                _say(ch, "كتب ليا شنو وقع، ولا صيفط سكرين.")
+                _say(ch, "اكتب لنا ما حدث، أو أرسل لقطة شاشة من فضلك.")
                 return True
             chat(ch, uid, text, media)
         except Exception as e:  # noqa: BLE001
             _log(f"error {type(e).__name__}: {str(e)[:150]}")
-            _say(ch, "❌ وقع مشكل تقني صغير. عاود صيفط الميساج من بعد شوية.")
+            _say(ch, "❌ حدث خلل تقني بسيط. أعد إرسال رسالتك بعد قليل من فضلك.")
     return True

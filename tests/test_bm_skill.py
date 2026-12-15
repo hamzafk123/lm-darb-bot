@@ -123,7 +123,7 @@ def test_stranger_gets_store_intro_and_no_ai(env):
 
 def test_wrong_code(env):
     say(555, "/bm NOPE-0000")
-    assert "ماشي صحيح" in last_text(env)
+    assert "غير صحيح" in last_text(env)
     assert bm_skill.client_uid([W(555)]) is None
 
 
@@ -132,23 +132,23 @@ def test_generated_code_is_single_use(env):
     codes = [l for l in last_text(env).splitlines() if l.startswith("BM-")]
     assert len(codes) == 2
     say(555, f"/bm {codes[0].lower()}")  # الحروف الصغار كيتقبلو
-    assert "تفعّل" in last_text(env)
+    assert "تم تفعيل" in last_text(env)
     assert bm_skill.client_uid([W(555)]) == W(555)
     say(556, f"/bm {codes[0]}")
-    assert "تستعمل من قبل" in last_text(env)
+    assert "استُعمل من قبل" in last_text(env)
     assert bm_skill.client_uid([W(556)]) is None
 
 
 def test_env_master_code_and_env_client(env):
     say(557, "/bm master-code")
-    assert "تفعّل" in last_text(env)
+    assert "تم تفعيل" in last_text(env)
     assert bm_skill.client_uid([W(999)]) == W(999)  # BM_CLIENT_IDS
 
 
 def test_too_many_attempts(env):
     for _ in range(11):
         say(558, "/bm WRONG")
-    assert "بزاف ديال المحاولات" in last_text(env)
+    assert "محاولات كثيرة" in last_text(env)
 
 
 # ---------- الكليان ما كيوصلوش للستوك ----------
@@ -168,7 +168,7 @@ def test_send_pack_tool_sends_one_time_link(env):
     env.claude.script = [tool_msg("send_pack", {"lang": "both"}), text_msg("ها هو")]
     say(557, "عطيني الميطود")
     msg = [b for c, b in env.sent.texts if c == P(557) and "/dl/" in b][-1]
-    assert "الباك 2" in msg and "مرة وحدة" in msg
+    assert "الباك 2" in msg and "مرة واحدة" in msg
     tool_result = env.claude.calls[-1]["messages"][-1]["content"][0]
     assert tool_result["type"] == "tool_result" and "تصيفط" in tool_result["content"]
     assert env.sent.docs == []  # ما كاين حتى PDF كيتصيفط من الريبو
@@ -181,7 +181,7 @@ def test_save_case_and_deadline(env):
                                                 "restricted_on": day}), text_msg("تحفظ")]
     say(557, "تسد ليا الحساب")
     say(557, "/case")
-    assert "باقي 170 يوم" in last_text(env, 557)
+    assert "بقي 170 يوماً" in last_text(env, 557)
     # الملف كيدخل فالـ system ديال الجواب الجاي
     say(557, "شنو ندير؟")
     assert "123" in env.claude.calls[-1]["system"][1]["text"]
@@ -208,7 +208,7 @@ def test_daily_limit(env, monkeypatch):
     say(557, "/bm MASTER-CODE")
     for i in range(3):
         say(557, f"سؤال {i}")
-    assert "وصلتي" in last_text(env, 557)
+    assert "وصلت إلى الحد" in last_text(env, 557)
     assert len(env.claude.calls) == 2
 
 
@@ -216,7 +216,7 @@ def test_ai_error_gives_friendly_message(env):
     say(557, "/bm MASTER-CODE")
     env.claude.script = [RuntimeError("secret key invalid")]
     say(557, "سلام")
-    assert "مشكل تقني" in last_text(env, 557)
+    assert "خلل تقني" in last_text(env, 557)
     assert "secret" not in last_text(env, 557)
 
 
@@ -288,9 +288,9 @@ def test_gumroad_license(env, monkeypatch):
 
     monkeypatch.setattr(bm_skill.requests, "post", post)
     say(601, "/bm GOOD")
-    assert "تفعّل" in last_text(env, 601) and seen["product_id"] == "prod123"
-    for uid, key, want in ((602, "REFUNDED", "ماشي صحيح"), (603, "OVERUSED", "ماشي صحيح"),
-                           (604, "DOWN", "عاود من بعد"), (605, "XXXX", "ماشي صحيح")):
+    assert "تم تفعيل" in last_text(env, 601) and seen["product_id"] == "prod123"
+    for uid, key, want in ((602, "REFUNDED", "غير صحيح"), (603, "OVERUSED", "غير صحيح"),
+                           (604, "DOWN", "أعد المحاولة"), (605, "XXXX", "غير صحيح")):
         say(uid, f"/bm {key}")
         assert want in last_text(env, uid), key
 
@@ -318,7 +318,7 @@ def test_whatsapp_client_flow(env, monkeypatch):
     assert "مرحباً بك" in out[-1][1]  # المتجر: كيوصل للفريق، ماشي رفض
     assert any("salam" in b for b in team_texts(env))
     wa("/bm MASTER-CODE", "212611111111")
-    assert "تفعّل" in out[-1][1]
+    assert "تم تفعيل" in out[-1][1]
     env.claude.script = [tool_msg("send_pack", {"lang": "arabic"}), text_msg("ها هو")]
     wa("بغيت الـ PDF", "212611111111")
     assert any(k == "text" and "https://bot.test/dl/" in b for k, b in out)
@@ -386,7 +386,7 @@ def test_handoff_forward_reply_and_release(env):
     say(557, "واش كاين جديد؟")
     assert len(env.claude.calls) == calls  # ما كيمشيش للـ AI
     assert any("456" in b for b in team_texts(env))
-    acks = [b for c, b in env.sent.texts if c == P(557) and "وصل للفريق" in b]
+    acks = [b for c, b in env.sent.texts if c == P(557) and "وصلت رسالتك إلى الفريق" in b]
     assert len(acks) == 1
     say(557, photo=True)
     assert (P(111), "photo", 28) in env.sent.docs
@@ -395,7 +395,7 @@ def test_handoff_forward_reply_and_release(env):
     say(111, f"/bm_reply {W(557)} صيفط ليا سكرين ديال Security Center")
     assert last_text(env, 557) == "👤 الفريق: صيفط ليا سكرين ديال Security Center"
     say(111, f"/bm_done {W(557)}")
-    assert "رجعتي للمساعد" in last_text(env, 557)
+    assert "عدت الآن إلى المساعد" in last_text(env, 557)
     say(557, "سؤال جديد")
     assert len(env.claude.calls) == calls + 1
     assert bm_skill.get_case(W(557))["status"] == "team"
