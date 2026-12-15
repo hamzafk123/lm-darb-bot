@@ -24,6 +24,7 @@ from datetime import datetime
 import anthropic
 import requests
 
+import bm_skill
 import db
 from flask import Flask, request
 from openpyxl import load_workbook
@@ -117,12 +118,19 @@ def wa_to(to):
     return {"to": to} if re.fullmatch(r"\+?\d{6,}", to) else {"recipient": to}
 
 
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def file_mime(filename):
+    """الـ PDF كيتصيفط كـ PDF؛ الباقي كيبقى xlsx بحال ديما."""
+    return "application/pdf" if str(filename).lower().endswith(".pdf") else XLSX_MIME
+
+
 def send_document(to, data, filename):
     up = requests.post(f"{GRAPH}/{PHONE_NUMBER_ID}/media", headers=wa_headers(), data={
         "messaging_product": "whatsapp",
-        "type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    }, files={"file": (filename, data,
-                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}, timeout=60)
+        "type": file_mime(filename),
+    }, files={"file": (filename, data, file_mime(filename))}, timeout=60)
     up.raise_for_status()
     requests.post(f"{GRAPH}/{PHONE_NUMBER_ID}/messages", headers=wa_headers(), json={
         "messaging_product": "whatsapp", **wa_to(to), "type": "document",
@@ -262,8 +270,7 @@ class TelegramChat:
 
     def document(self, data, filename):
         r = requests.post(f"{TG_API}/sendDocument", data={"chat_id": self.chat_id}, files={
-            "document": (filename, data,
-                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            "document": (filename, data, file_mime(filename))},
             timeout=60)
         r.raise_for_status()
         return ((r.json().get("result") or {}).get("document") or {}).get("file_id")
@@ -2263,6 +2270,58 @@ def safely(ch, fn, *args):
         ch.text(f"❌ وقع مشكل: {e}")
 
 
+# ---------- BM Recovery skill (bm_skill.py) ----------
+BM_HINT = ("\n\n🛟 شريتي The BM Recovery Blueprint؟ صيفط: /bm الكود ديالك" if bm_skill.BM_ENABLED else "")
+
+
+def bm_route(ch, ids, staff, inp):
+    """True إلا الـ skill ديال BM هو اللي جاوب (كليان، كوموند /bm، ولا أدمين فوضع BM)."""
+    try:
+        return bm_skill.handle(ch, [i for i in ids if i], staff, inp)
+    except Exception as e:  # noqa: BLE001
+        app.logger.exception("bm")
+        log_event(f"bm error {type(e).__name__}: {str(e)[:150]}")
+        if staff:
+            return False
+        try:
+            ch.text("❌ وقع مشكل تقني صغير. عاود من بعد شوية.")
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
+
+def bm_input_tg(msg):
+    """الميساج ديال تيليغرام -> المدخل ديال bm_skill (التحميل كيتدار غير إلا احتاجيناه)."""
+    cap = msg.get("caption") or ""
+    if msg.get("voice") or msg.get("audio"):
+        a = msg.get("voice") or msg["audio"]
+        return {"voice": lambda: (tg_download(a["file_id"]), a.get("file_name") or "voice.ogg")}
+    if msg.get("photo"):
+        return {"text": cap, "media": lambda: (tg_download(msg["photo"][-1]["file_id"]), "image/jpeg", "photo.jpg")}
+    if msg.get("document"):
+        d = msg["document"]
+        return {"text": cap, "media": lambda: (tg_download(d["file_id"]), d.get("mime_type") or "",
+                                               d.get("file_name") or "")}
+    return {"text": msg.get("text") or ""}
+
+
+def bm_input_wa(msg, dl=None):
+    dl = dl or download_media
+    t = msg.get("type")
+    if t == "text":
+        return {"text": (msg.get("text") or {}).get("body", "")}
+    if t == "image":
+        im = msg.get("image") or {}
+        return {"text": im.get("caption") or "", "media": lambda: (*dl(im["id"]), "image.jpg")}
+    if t == "document":
+        d = msg.get("document") or {}
+        return {"text": d.get("caption") or "", "media": lambda: (*dl(d["id"]), d.get("filename") or "")}
+    if t == "audio":
+        au = msg.get("audio") or {}
+        return {"voice": lambda: (dl(au["id"])[0], "voice.ogg")}
+    return {"text": ""}
+
+
 def handle_message(msg, chat_cls=None, dl=None):
     chat_cls = chat_cls or WhatsAppChat
     dl = dl or download_media
@@ -2272,12 +2331,19 @@ def handle_message(msg, chat_cls=None, dl=None):
     if not sender:
         log_event("wa incoming بلا رقم وبلا BSUID")
         return
-    if ALLOWED_NUMBERS and not ({norm_phone(phone) if phone else "", bsuid} & ALLOWED_NUMBERS):
+    # BM Recovery: الكليان ديال الميطود كيمشيو للـ skill بوحدو، وما كيوصلوش للستوك
+    wa_ids = [f"wa:{norm_phone(phone)}" if phone else "", f"wa:{bsuid}" if bsuid else ""]
+    explicit = bool({norm_phone(phone) if phone else "", bsuid} & ALLOWED_NUMBERS)
+    staff = explicit or (not ALLOWED_NUMBERS and not bm_skill.is_client(wa_ids))
+    if bm_route(chat_cls(sender), wa_ids, staff, bm_input_wa(msg, dl)):
+        return
+    if ALLOWED_NUMBERS and not explicit:
         log_event(f"wa REJECTED ...{sender[-4:]} (ماشي فـ ALLOWED_NUMBERS)")
         chat_cls(sender).text("⛔ ما عندكش الحق تستعمل هاد البوت.\n"
                   + (f"الرقم ديالك: {phone}\n" if phone else "")
                   + (f"الـ ID ديالك: {bsuid}\n" if bsuid else "")
-                  + "زيد واحد منهم فـ ALLOWED_NUMBERS فـ Render.")
+                  + "زيد واحد منهم فـ ALLOWED_NUMBERS فـ Render."
+                  + BM_HINT)
         return
     ch = chat_cls(sender)
 
@@ -2327,6 +2393,9 @@ def transcribe(data, filename="voice.ogg"):
     return (r.json().get("text") or "").strip()
 
 
+bm_skill.configure(kv=kv, kv_put=kv_put, claude=claude, log=log_event, transcribe=transcribe)
+
+
 def on_voice(ch, data, filename="voice.ogg"):
     ch.typing()
     text = transcribe(data, filename)
@@ -2348,9 +2417,13 @@ def handle_telegram(msg):
     chat_id = msg["chat"]["id"]
     user_id = str(msg.get("from", {}).get("id", ""))
     ch = TelegramChat(chat_id)
-    if user_id not in ALLOWED_TELEGRAM_IDS and str(chat_id) not in ALLOWED_TELEGRAM_IDS:
+    staff = user_id in ALLOWED_TELEGRAM_IDS or str(chat_id) in ALLOWED_TELEGRAM_IDS
+    # BM Recovery: الكليان ديال الميطود كيمشيو للـ skill بوحدو، وما كيوصلوش للستوك
+    if bm_route(ch, [f"tg:{user_id}"] if user_id else [], staff, bm_input_tg(msg)):
+        return
+    if not staff:
         ch.text(f"⛔ ما عندكش الحق تستعمل هاد البوت.\nالـ ID ديالك: {user_id}\n"
-                "إلا كنتي انت المول، زيدو فـ ALLOWED_TELEGRAM_IDS فـ Render.")
+                "إلا كنتي انت المول، زيدو فـ ALLOWED_TELEGRAM_IDS فـ Render." + BM_HINT)
         return
 
     if db.enabled() and not kv(f"unpinned:{chat_id}"):
