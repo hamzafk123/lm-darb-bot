@@ -7,10 +7,9 @@ import sys
 import types
 from datetime import date, timedelta
 
-os.environ.update(SCHEDULER="0", KEEP_AWAKE="0", TELEGRAM_TOKEN="", DATABASE_URL="",
-                  ALLOWED_TELEGRAM_IDS="111,222", ALLOWED_NUMBERS="212600000001,212600000009",
-                  BM_TEAM_IDS="tg:111,wa:212600000009",
-                  BM_CODES="MASTER-CODE", BM_CLIENT_IDS="999", ANTHROPIC_API_KEY="")
+os.environ.update(SCHEDULER="0", KEEP_AWAKE="0", DATABASE_URL="", BIRD_API_KEY="", ADMIN_ALIASES="",
+                  BM_TEAM_IDS="wa:212600000111,wa:212600000009",
+                  BM_CODES="MASTER-CODE", BM_CLIENT_IDS="212600000999", ANTHROPIC_API_KEY="")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest  # noqa: E402
@@ -66,16 +65,15 @@ def env(monkeypatch):
     bm_skill.configure(kv=lambda k, d=None: store.get(k, d), kv_put=lambda k, v: store.__setitem__(k, v),
                        claude=fake, log=lambda t: None, transcribe=lambda data, fn: "صوت",
                        notify_team=app.bm_notify_team, send_to_client=app.bm_send_to_client)
-    monkeypatch.setattr(app.TelegramChat, "text", lambda self, body: sent.texts.append((self.chat_id, body)))
-    monkeypatch.setattr(app.TelegramChat, "document",
-                        lambda self, data, fn: sent.docs.append((self.chat_id, fn, len(data))))
-    monkeypatch.setattr(app.TelegramChat, "typing", lambda self: None)
-    monkeypatch.setattr(app.TelegramChat, "photo", lambda self, data, caption="": sent.docs.append((self.chat_id, "photo", len(data))))
-    wa_out = []
+    wa_out = sent.texts  # كلشي كيمشي لواتساب: (النمرة، النص)
+    monkeypatch.setattr(app.WhatsAppChat, "text", lambda self, body: wa_out.append((str(self.to).lstrip("+"), body)))
+    monkeypatch.setattr(app.WhatsAppChat, "document",
+                        lambda self, data, fn: sent.docs.append((str(self.to).lstrip("+"), fn, len(data))))
+    monkeypatch.setattr(app.WhatsAppChat, "photo",
+                        lambda self, data, caption="": sent.docs.append((str(self.to).lstrip("+"), "photo", len(data))))
     monkeypatch.setattr(app, "send_text", lambda to, body: wa_out.append((to, body)))
     monkeypatch.setattr(app, "send_document", lambda to, data, fn: wa_out.append((to, "DOC " + fn)))
     stock = []  # ما بقاش ستوك فالبوت: كتبقى خاوية ديما
-    monkeypatch.setattr(app, "tg_download", lambda fid: b"\x89PNG\r\n\x1a\n" + b"0" * 20)
     shop.configure(public_url="https://bot.test", log=lambda t: None)
     store["shop_files"] = {"2": "DRIVE_ID_PACK_1_xxxxxxxxxx", "3": "DRIVE_ID_PACK_2_xxxxxxxxxx"}
     fetched = []
@@ -87,61 +85,76 @@ def env(monkeypatch):
     return types.SimpleNamespace(store=store, claude=fake, sent=sent, stock=stock, wa=wa_out, fetched=fetched)
 
 
-def tg(user, text=None, **extra):
-    m = {"message_id": 1, "chat": {"id": int(user)}, "from": {"id": int(user)}}
-    if text is not None:
-        m["text"] = text
-    m.update(extra)
-    app.handle_telegram(m)
+def P(user):
+    """رقم تيست: 111 -> 212600000111 (111 هو الأدمين)."""
+    return f"212600000{int(user):03d}"
+
+
+def W(user):
+    return f"wa:{P(user)}"
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 20
+
+
+def say(user, text=None, photo=None, caption="", voice=None, chat_cls=None):
+    m = {"_phone": P(user), "_bsuid": ""}
+    if photo is not None:
+        m.update(type="image", image={"id": "img", "caption": caption})
+    elif voice is not None:
+        m.update(type="audio", audio={"id": "v"})
+    else:
+        m.update(type="text", text={"body": text})
+    app.handle_message(m, chat_cls=chat_cls, dl=lambda mid: (PNG, "image/png") if mid == "img" else (b"OggS" + b"0" * 10, "audio/ogg"))
 
 
 def last_text(env, user=None):
-    xs = [b for c, b in env.sent.texts if user is None or c == int(user)]
+    xs = [b for c, b in env.sent.texts if user is None or c == P(user)]
     return xs[-1] if xs else ""
 
 
 # ---------- الوصول ----------
 def test_stranger_gets_store_intro_and_no_ai(env):
-    tg(555, "salam")
-    assert "RedBall Store" in last_text(env)
-    assert "/bm" in last_text(env)
+    say(555, "salam")
+    assert "RedBall Store" in last_text(env, 555)
+    assert any("salam" in b for b in team_texts(env))  # الفريق كيتوصل بالميساج
     assert env.claude.calls == []
 
 
 def test_wrong_code(env):
-    tg(555, "/bm NOPE-0000")
+    say(555, "/bm NOPE-0000")
     assert "ماشي صحيح" in last_text(env)
-    assert bm_skill.client_uid(["tg:555"]) is None
+    assert bm_skill.client_uid([W(555)]) is None
 
 
 def test_generated_code_is_single_use(env):
-    tg(111, "/bm_code 2")
+    say(111, "/bm_code 2")
     codes = [l for l in last_text(env).splitlines() if l.startswith("BM-")]
     assert len(codes) == 2
-    tg(555, f"/bm {codes[0].lower()}")  # الحروف الصغار كيتقبلو
+    say(555, f"/bm {codes[0].lower()}")  # الحروف الصغار كيتقبلو
     assert "تفعّل" in last_text(env)
-    assert bm_skill.client_uid(["tg:555"]) == "tg:555"
-    tg(556, f"/bm {codes[0]}")
+    assert bm_skill.client_uid([W(555)]) == W(555)
+    say(556, f"/bm {codes[0]}")
     assert "تستعمل من قبل" in last_text(env)
-    assert bm_skill.client_uid(["tg:556"]) is None
+    assert bm_skill.client_uid([W(556)]) is None
 
 
 def test_env_master_code_and_env_client(env):
-    tg(557, "/bm master-code")
+    say(557, "/bm master-code")
     assert "تفعّل" in last_text(env)
-    assert bm_skill.client_uid(["tg:999"]) == "tg:999"  # BM_CLIENT_IDS
+    assert bm_skill.client_uid([W(999)]) == W(999)  # BM_CLIENT_IDS
 
 
 def test_too_many_attempts(env):
     for _ in range(11):
-        tg(558, "/bm WRONG")
+        say(558, "/bm WRONG")
     assert "بزاف ديال المحاولات" in last_text(env)
 
 
 # ---------- الكليان ما كيوصلوش للستوك ----------
 def test_client_chat_uses_bm_tools_only(env):
-    tg(557, "/bm MASTER-CODE")
-    tg(557, "تبلوكا ليا البورتفوليو")
+    say(557, "/bm MASTER-CODE")
+    say(557, "تبلوكا ليا البورتفوليو")
     assert env.stock == []
     call = env.claude.calls[-1]
     assert {t["name"] for t in call["tools"]} == {"send_pack", "save_case", "handoff_to_team"}
@@ -151,10 +164,10 @@ def test_client_chat_uses_bm_tools_only(env):
 
 
 def test_send_pack_tool_sends_one_time_link(env):
-    tg(557, "/bm MASTER-CODE")
+    say(557, "/bm MASTER-CODE")
     env.claude.script = [tool_msg("send_pack", {"lang": "both"}), text_msg("ها هو")]
-    tg(557, "عطيني الميطود")
-    msg = [b for c, b in env.sent.texts if c == 557 and "/dl/" in b][-1]
+    say(557, "عطيني الميطود")
+    msg = [b for c, b in env.sent.texts if c == P(557) and "/dl/" in b][-1]
     assert "الباك 2" in msg and "مرة وحدة" in msg
     tool_result = env.claude.calls[-1]["messages"][-1]["content"][0]
     assert tool_result["type"] == "tool_result" and "تصيفط" in tool_result["content"]
@@ -162,89 +175,89 @@ def test_send_pack_tool_sends_one_time_link(env):
 
 
 def test_save_case_and_deadline(env):
-    tg(557, "/bm MASTER-CODE")
+    say(557, "/bm MASTER-CODE")
     day = (date.today() - timedelta(days=10)).isoformat()
     env.claude.script = [tool_msg("save_case", {"asset_type": "personal_account", "asset_id": "123",
                                                 "restricted_on": day}), text_msg("تحفظ")]
-    tg(557, "تسد ليا الحساب")
-    tg(557, "/case")
+    say(557, "تسد ليا الحساب")
+    say(557, "/case")
     assert "باقي 170 يوم" in last_text(env, 557)
     # الملف كيدخل فالـ system ديال الجواب الجاي
-    tg(557, "شنو ندير؟")
+    say(557, "شنو ندير؟")
     assert "123" in env.claude.calls[-1]["system"][1]["text"]
 
 
 def test_photo_goes_to_claude_as_image(env):
-    tg(557, "/bm MASTER-CODE")
-    tg(557, photo=[{"file_id": "x"}], caption="هادا السكرين")
+    say(557, "/bm MASTER-CODE")
+    say(557, photo=True, caption="هادا السكرين")
     blocks = env.claude.calls[-1]["messages"][-1]["content"]
     assert blocks[0]["type"] == "image" and blocks[0]["source"]["media_type"] == "image/png"
     assert env.stock == []
 
 
 def test_history_is_kept_and_alternates(env):
-    tg(557, "/bm MASTER-CODE")
-    tg(557, "سلام")
-    tg(557, "عاوني")
+    say(557, "/bm MASTER-CODE")
+    say(557, "سلام")
+    say(557, "عاوني")
     msgs = env.claude.calls[-1]["messages"]
     assert [m["role"] for m in msgs] == ["user", "assistant", "user"]
 
 
 def test_daily_limit(env, monkeypatch):
     monkeypatch.setattr(bm_skill, "BM_DAILY_LIMIT", 2)
-    tg(557, "/bm MASTER-CODE")
+    say(557, "/bm MASTER-CODE")
     for i in range(3):
-        tg(557, f"سؤال {i}")
+        say(557, f"سؤال {i}")
     assert "وصلتي" in last_text(env, 557)
     assert len(env.claude.calls) == 2
 
 
 def test_ai_error_gives_friendly_message(env):
-    tg(557, "/bm MASTER-CODE")
+    say(557, "/bm MASTER-CODE")
     env.claude.script = [RuntimeError("secret key invalid")]
-    tg(557, "سلام")
+    say(557, "سلام")
     assert "مشكل تقني" in last_text(env, 557)
     assert "secret" not in last_text(env, 557)
 
 
 def test_voice(env):
-    tg(557, "/bm MASTER-CODE")
-    tg(557, voice={"file_id": "v"})
+    say(557, "/bm MASTER-CODE")
+    say(557, voice=True)
     assert "🎤 صوت" in [b for _, b in env.sent.texts]
     assert env.claude.calls[-1]["messages"][-1]["content"][-1]["text"] == "صوت"
 
 
 def test_revoke(env):
-    tg(557, "/bm MASTER-CODE")
-    tg(111, "/bm_revoke 557")
-    assert bm_skill.client_uid(["tg:557"]) is None
-    tg(557, "سلام")
+    say(557, "/bm MASTER-CODE")
+    say(111, f"/bm_revoke {P(557)}")
+    assert bm_skill.client_uid([W(557)]) is None
+    say(557, "سلام")
     assert "RedBall Store" in last_text(env, 557)
 
 
 # ---------- الأدمين ----------
 def test_admin_plain_text_gets_help(env):
-    tg(111, "سلام")
+    say(111, "سلام")
     assert "/ok RB-X" in last_text(env, 111) and "/bm_code" in last_text(env, 111)
     assert env.claude.calls == []
 
 
 def test_staff_bm_mode_toggle(env):
-    tg(111, "/bm")
-    tg(111, "عندي كليان تبلوكا ليه الحساب الإعلاني")
+    say(111, "/bm")
+    say(111, "عندي كليان تبلوكا ليه الحساب الإعلاني")
     assert env.stock == [] and len(env.claude.calls) == 1
-    tg(111, "/reset")  # فوضع BM: كيمسح غير الهضرة ديال BM، ماشي الستوك
+    say(111, "/reset")  # فوضع BM: كيمسح غير الهضرة ديال BM، ماشي الستوك
     assert env.stock == []
-    tg(111, "/bm off")
+    say(111, "/bm off")
     calls = len(env.claude.calls)
-    tg(111, "سلام")
+    say(111, "سلام")
     assert len(env.claude.calls) == calls and "/orders" in last_text(env, 111)
 
 
 def test_staff_clients_list(env):
-    tg(557, "/bm MASTER-CODE")
-    tg(111, "/bm_clients")
-    assert "tg:557" in last_text(env, 111)
+    say(557, "/bm MASTER-CODE")
+    say(111, "/bm_clients")
+    assert W(557) in last_text(env, 111)
 
 
 # ---------- Gumroad ----------
@@ -274,11 +287,11 @@ def test_gumroad_license(env, monkeypatch):
         return R(404, {"success": False})
 
     monkeypatch.setattr(bm_skill.requests, "post", post)
-    tg(601, "/bm GOOD")
+    say(601, "/bm GOOD")
     assert "تفعّل" in last_text(env, 601) and seen["product_id"] == "prod123"
     for uid, key, want in ((602, "REFUNDED", "ماشي صحيح"), (603, "OVERUSED", "ماشي صحيح"),
                            (604, "DOWN", "عاود من بعد"), (605, "XXXX", "ماشي صحيح")):
-        tg(uid, f"/bm {key}")
+        say(uid, f"/bm {key}")
         assert want in last_text(env, uid), key
 
 
@@ -325,16 +338,17 @@ def test_pdf_mime(monkeypatch):
             pass
 
         def json(self):
-            return {"result": {"document": {"file_id": "f"}}}
+            return {"id": "m"}
 
     def post(url, data=None, files=None, timeout=None, **kw):
-        got["mime"] = files["document"][2]
+        if files:
+            got["mime"] = files["file"][2]
         return Resp()
 
     monkeypatch.setattr(app.requests, "post", post)
-    app.TelegramChat(1).document(b"%PDF-1.4", "x.pdf")
+    app.send_document("212600000001", b"%PDF-1.4", "x.pdf")
     assert got["mime"] == "application/pdf"
-    app.TelegramChat(1).document(b"PK", "INV.xlsx")
+    app.send_document("212600000001", b"PK", "INV.xlsx")
     assert got["mime"] == app.XLSX_MIME
 
 
@@ -348,52 +362,52 @@ def test_knowledge_links_are_official():
 
 # ---------- الفريق (الباك 2) ----------
 def test_non_admin_has_no_admin_commands(env):
-    tg(222, "/bm_code 3")
-    tg(222, "/bm_clients")
-    tg(222, "/orders")
+    say(222, "/bm_code 3")
+    say(222, "/bm_clients")
+    say(222, "/orders")
     assert not any("BM-" in b or "الكليان المفعلين" in b for _, b in env.sent.texts)
     assert "RedBall Store" in last_text(env, 222)
 
 
 def team_texts(env):
-    return [b for c, b in env.sent.texts if c == 111]
+    return [b for c, b in env.sent.texts if c == P(111)]
 
 
 def test_handoff_forward_reply_and_release(env):
-    tg(557, "/bm MASTER-CODE")
+    say(557, "/bm MASTER-CODE")
     env.claude.script = [tool_msg("handoff_to_team", {"summary": "BM 123 restricted, review completed",
                                                      "priority": "urgent"}), text_msg("دوزت الملف للفريق")]
-    tg(557, "بغيت الفريق يتكلف")
+    say(557, "بغيت الفريق يتكلف")
     note = team_texts(env)[-1]
-    assert "tg:557" in note and "URGENT" in note and "/bm_reply tg:557" in note
+    assert W(557) in note and "URGENT" in note and f"/bm_reply {W(557)}" in note
     assert ("212600000009", note) in env.wa  # عضو الفريق فواتساب حتى هو توصل
     calls = len(env.claude.calls)
-    tg(557, "ها هو الـ ID ديال الحساب الإعلاني: 456")
-    tg(557, "واش كاين جديد؟")
+    say(557, "ها هو الـ ID ديال الحساب الإعلاني: 456")
+    say(557, "واش كاين جديد؟")
     assert len(env.claude.calls) == calls  # ما كيمشيش للـ AI
     assert any("456" in b for b in team_texts(env))
-    acks = [b for c, b in env.sent.texts if c == 557 and "وصل للفريق" in b]
+    acks = [b for c, b in env.sent.texts if c == P(557) and "وصل للفريق" in b]
     assert len(acks) == 1
-    tg(557, photo=[{"file_id": "p"}])
-    assert (111, "photo", 28) in env.sent.docs
-    tg(111, "/bm_cases")
-    assert "tg:557" in last_text(env, 111)
-    tg(111, "/bm_reply tg:557 صيفط ليا سكرين ديال Security Center")
+    say(557, photo=True)
+    assert (P(111), "photo", 28) in env.sent.docs
+    say(111, "/bm_cases")
+    assert W(557) in last_text(env, 111)
+    say(111, f"/bm_reply {W(557)} صيفط ليا سكرين ديال Security Center")
     assert last_text(env, 557) == "👤 الفريق: صيفط ليا سكرين ديال Security Center"
-    tg(111, "/bm_done tg:557")
+    say(111, f"/bm_done {W(557)}")
     assert "رجعتي للمساعد" in last_text(env, 557)
-    tg(557, "سؤال جديد")
+    say(557, "سؤال جديد")
     assert len(env.claude.calls) == calls + 1
-    assert bm_skill.get_case("tg:557")["status"] == "team"
+    assert bm_skill.get_case(W(557))["status"] == "team"
 
 
 def test_admin_test_mode_does_not_handoff(env):
-    tg(111, "/bm")
+    say(111, "/bm")
     env.claude.script = [tool_msg("handoff_to_team", {"summary": "test"}), text_msg("ok")]
-    tg(111, "بغيت الفريق")
+    say(111, "بغيت الفريق")
     res = env.claude.calls[-1]["messages"][-1]["content"][0]["content"]
     assert "وضع التجربة" in res
-    assert not bm_skill.in_team("staff:tg:111")
+    assert not bm_skill.in_team("staff:" + W(111))
 
 
 def test_team_reply_reaches_whatsapp_client(env):
@@ -402,12 +416,12 @@ def test_team_reply_reaches_whatsapp_client(env):
     wa("/bm MASTER-CODE", "212622222222")
     bm_skill.handoff("wa:212622222222", "test")
     wa("عاوني", "212622222222")
-    tg(111, "/bm_reply wa:212622222222 مرحبا، أنا من الفريق")
+    say(111, "/bm_reply wa:212622222222 مرحبا، أنا من الفريق")
     assert ("212622222222", "👤 الفريق: مرحبا، أنا من الفريق") in env.wa
 
 
 def test_unknown_reply_target(env):
-    tg(111, "/bm_reply tg:000 hello")
+    say(111, "/bm_reply wa:000 hello")
     assert "ما لقيتش" in last_text(env, 111)
 
 
@@ -441,12 +455,12 @@ def test_order_flow_end_to_end(env):
     note = team_texts(env)[-1]
     assert "RB-K7Q2ZX" in note and "/ok_RBK7Q2ZX" in note and "448" in note and "wa:212633333333" in note
     wa_msg(env, image=True)  # سكرين ديال التحويل
-    assert (111, "photo", 38) in env.sent.docs
+    assert (P(111), "photo", 38) in env.sent.docs
     assert "لقطة الشاشة" in wa_texts(env)[-1]
     assert env.claude.calls == [] and env.stock == []
-    tg(222, "/ok_RBK7Q2ZX")  # خدام ديال الستوك ماشي أدمين: ما كيقدرش
+    say(222, "/ok_RBK7Q2ZX")  # خدام ديال الستوك ماشي أدمين: ما كيقدرش
     assert shop._order("RB-K7Q2ZX")["status"] == "pending"
-    tg(111, "/ok_RBK7Q2ZX")
+    say(111, "/ok_RBK7Q2ZX")
     assert "تصيفطو 2 رابط" in last_text(env, 111)
     msg = wa_texts(env)[-1]
     toks = links_in(msg)
@@ -464,13 +478,13 @@ def test_order_flow_end_to_end(env):
     assert c.get(f"/dl/{toks[0]}").status_code == 410
     assert c.post(f"/dl/{toks[1]}").data.startswith(b"PK3")
     assert any("⬇️" in b for b in team_texts(env))
-    tg(111, "/link_RBK7Q2ZX")
+    say(111, "/link_RBK7Q2ZX")
     assert len(links_in(wa_texts(env)[-1])) == 2
 
 
 def test_drive_error_keeps_link(env, monkeypatch):
     wa_msg(env, ORDER_MSG)
-    tg(111, "/ok RB-K7Q2ZX")
+    say(111, "/ok RB-K7Q2ZX")
     tok = links_in(wa_texts(env)[-1])[0]
 
     def boom(pid):
@@ -493,12 +507,12 @@ def test_expired_and_bad_links(env, monkeypatch):
 
 def test_reject_and_unknown_items(env):
     wa_msg(env, "طلب جديد RB-ABCD12\nالمنتجات: شي حاجة\nالإجمالي: 99 د.م.")
-    tg(111, "/ok RB-ABCD12")
+    say(111, "/ok RB-ABCD12")
     assert "ما فيهش منتجات" in last_text(env, 111)
-    tg(111, "/ok RB-ABCD12 2")
+    say(111, "/ok RB-ABCD12 2")
     assert len(links_in(wa_texts(env)[-1])) == 1
     wa_msg(env, ORDER_MSG, phone="212644444444")
-    tg(111, "/no_RBK7Q2ZX التحويل ما وصلش")
+    say(111, "/no_RBK7Q2ZX التحويل ما وصلش")
     assert "لم نجد" in wa_texts(env, "212644444444")[-1]
     assert shop._order("RB-K7Q2ZX")["status"] == "rejected"
 
@@ -517,19 +531,19 @@ def test_order_id_from_another_number(env):
 def test_missing_file_is_reported(env):
     env.store["shop_files"] = {"2": "DRIVE_ID_PACK_1_xxxxxxxxxx"}
     wa_msg(env, ORDER_MSG)
-    tg(111, "/ok RB-K7Q2ZX")
+    say(111, "/ok RB-K7Q2ZX")
     assert "ما كاينش فيشي" in last_text(env, 111)
     assert "سنرسل لك هنا قريباً" in wa_texts(env)[-1]
 
 
 def test_shop_file_command_and_drive_ids(env):
-    tg(111, "/shop_file 3 https://drive.google.com/file/d/1L8pnonuQ3lM4dWKM9CZRlB9KWhtbQt26/view?usp=drivesdk")
+    say(111, "/shop_file 3 https://drive.google.com/file/d/1L8pnonuQ3lM4dWKM9CZRlB9KWhtbQt26/view?usp=drivesdk")
     assert env.store["shop_files"]["3"] == "1L8pnonuQ3lM4dWKM9CZRlB9KWhtbQt26"
     assert shop.drive_id("https://drive.google.com/uc?export=download&id=1-Epjb0YCboBQWfLqrv06a2eVYGqc7fNF") == \
         "1-Epjb0YCboBQWfLqrv06a2eVYGqc7fNF"
-    tg(111, "/shop_files")
+    say(111, "/shop_files")
     assert "#3" in last_text(env, 111)
-    tg(111, "/orders")
+    say(111, "/orders")
     assert "ما كاين" in last_text(env, 111)
 
 
@@ -539,13 +553,17 @@ def test_general_inquiry_ack_once(env):
     acks = [b for b in wa_texts(env) if "مرحباً بك" in b]
     assert len(acks) == 1
     assert sum("شحال الثمن" in b or "واش كاين" in b for b in team_texts(env)) == 2
-    tg(111, "/bm_reply wa:212633333333 الثمن 99 د.م.")
+    say(111, "/bm_reply wa:212633333333 الثمن 99 د.م.")
     assert wa_texts(env)[-1] == "👤 الفريق: الثمن 99 د.م."
 
 
-def test_telegram_strangers_get_intro(env):
-    tg(777, "/start")
-    assert "RedBall Store" in last_text(env, 777) and "(ID: 777)" in last_text(env, 777)
+def test_telegram_is_gone(env, monkeypatch):
+    c = app.app.test_client()
+    assert c.post("/telegram", json={"message": {"text": "hi"}}).status_code == 404
+    src = open(os.path.join(os.path.dirname(app.__file__), "app.py")).read().lower()
+    assert "telegram" not in src and "api.telegram.org" not in src
+    monkeypatch.setattr(app, "BM_TEAM_IDS", ["tg:1028612318"])  # إعداد قديم فـ Render: كيتجاهل
+    assert app.bm_team_targets() == ["wa:212628595072"]
 
 
 def test_no_stock_features_left():
@@ -554,42 +572,58 @@ def test_no_stock_features_left():
         assert gone not in src, gone
 
 
-# ---------- المسح ديال الداتا القديمة (Neon) ----------
-def test_wipe_stock_two_steps(env, monkeypatch, tmp_path):
-    import db
-    import sqlite3
-    path = tmp_path / "old.db"
-    con = sqlite3.connect(path)
-    con.executescript("""
-        CREATE TABLE files (scope TEXT, kind TEXT, name TEXT, data BLOB, updated TEXT);
-        CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT, updated TEXT);
-        CREATE TABLE inventories (id INTEGER PRIMARY KEY, scope TEXT, inv_date TEXT, created TEXT, summary TEXT);
-        CREATE TABLE inventory_lines (inventory_id INTEGER, item TEXT, counted REAL, transfers REAL, physique REAL);
-        INSERT INTO files VALUES ('lmdarb','inv','INV.xlsx',x'00','now');
-        INSERT INTO inventories (scope, inv_date) VALUES ('lmdarb','2026-12-01'), ('lmdarb','2026-12-02');
-        INSERT INTO inventory_lines VALUES (1,'POLLO',137,0,137), (1,'PATON PIZZA',20,0,20), (2,'POLLO',120,0,120);
-        INSERT INTO kv VALUES ('rules','[]','n'), ('prices','{}','n'), ('hadra:tg111','[]','n'), ('lang:tg5','"fr"','n'),
-                              ('bird_whsec','"whsec_x"','n'), ('bm_clients','{}','n'), ('order:RB-AAAA11','{}','n'),
-                              ('dl:tok123456789','{}','n'), ('orders_open','[]','n'), ('shop_files','{}','n');
-    """)
-    con.commit()
-    con.close()
-    monkeypatch.setattr(db, "DATABASE_URL", f"sqlite:///{path}")
-    monkeypatch.setattr(db, "_conn", None)
-    monkeypatch.setattr(app, "_mem", {})
-    tg(222, "/wipe_stock")  # ماشي أدمين: ما كيمسح والو
-    tg(111, "/wipe_stock_yes")  # بلا الخطوة الأولى: ما كيمسح والو
-    assert "هو الأول" in last_text(env, 111)
-    assert db.stock_summary()["tables"] == {"inventory_lines": 3, "inventories": 2, "files": 1}
-    tg(111, "/wipe_stock")
-    preview = last_text(env, 111)
-    assert "inventory_lines: 3" in preview and "4 مفتاح" in preview and "/wipe_stock_yes" in preview
-    tg(111, "/wipe_stock_yes")
-    assert "تمسحات" in last_text(env, 111)
-    s = db.stock_summary()
-    assert s == {"tables": {}, "keys": []}
-    left = {r[0] for r in db._exec("SELECT k FROM kv", fetch=True)}
-    assert {"bird_whsec", "bm_clients", "order:RB-AAAA11", "dl:tok123456789", "orders_open", "shop_files"} <= left
-    assert not left & {"rules", "prices", "hadra:tg111", "lang:tg5"}
-    tg(111, "/wipe_stock")
-    assert "ما بقات حتى داتا" in last_text(env, 111)
+# ---------- واتساب: الشات مسدود من بعد 24 ساعة (Bird 422 E15044) ----------
+class BirdResp:
+    def __init__(self, code, text=""):
+        self.status_code, self.text, self.ok = code, text, code < 300
+
+
+@pytest.fixture()
+def bird(env, monkeypatch):
+    out, closed = [], set()
+
+    def send(to, content):
+        n = app.norm_phone(to)
+        if n in closed:
+            return BirdResp(422, '{"code":"E15044","message":"customer service window is closed"}')
+        out.append((n, content))
+        return BirdResp(202)
+    monkeypatch.setattr(app, "BIRD_API_KEY", "bk_test")
+    monkeypatch.setattr(app, "bird_send", send)
+    return types.SimpleNamespace(out=out, closed=closed,
+                                 texts=lambda n: [c["text"]["body"] for to, c in out if to == n and "text" in c])
+
+
+def test_admin_window_closed_keeps_notifications_until_admin_writes(env, bird):
+    bird.closed.add(P(111))  # الأدمين ما كتب للبوت فـ 24 ساعة
+    wa_msg(env, ORDER_MSG)
+    wa_msg(env, image=True)
+    assert "وصلنا طلبك RB-K7Q2ZX" in wa_texts(env)[-2]  # الكليان تجاوب عادي
+    assert any("RB-K7Q2ZX" in b for b in bird.texts("212600000009"))  # العضو الآخر توصل
+    q = env.store[f"outbox:{P(111)}"]
+    assert len(q) == 2 and "RB-K7Q2ZX" in q[0]["t"] and q[1].get("m")
+    bird.closed.clear()
+    say(111, "salam")  # الأدمين كتب: الشات تحل
+    got = [b for c, b in env.sent.texts if c == P(111)]
+    assert "📬 وصلو 2" in got[0] and any("/ok_RBK7Q2ZX" in b for b in got)
+    assert (P(111), "photo", 38) in env.sent.docs
+    assert not any("/bm_code" in b for b in got)  # ما كيزيدش الـ help من بعد الإشعارات
+    assert env.store[f"outbox:{P(111)}"] == []
+    say(111, "salam")
+    assert "/ok RB-X" in last_text(env, 111)  # ميساج عادي من بعد: الـ help
+
+
+def test_customer_window_closed_links_wait_for_customer(env, bird):
+    bird_chat = lambda to: app.BirdChat(to)  # noqa: E731
+    say(633, ORDER_MSG, chat_cls=bird_chat)
+    assert any("وصلنا طلبك" in b for b in bird.texts(P(633)))
+    bird.closed.add(P(633))  # فاتو 24 ساعة قبل ما الأدمين يوافق
+    say(111, "/ok_RBK7Q2ZX")
+    assert shop._order("RB-K7Q2ZX")["status"] == "paid"
+    assert any("⏳" in b and P(633) in b for b in bird.texts(P(111)))
+    assert len(env.store[f"outbox:{P(633)}"]) == 1
+    bird.closed.clear()
+    say(633, "واش كاين جديد؟", chat_cls=bird_chat)
+    msgs = bird.texts(P(633))
+    assert any(len(links_in(b)) == 2 for b in msgs)
+    assert env.store[f"outbox:{P(633)}"] == []

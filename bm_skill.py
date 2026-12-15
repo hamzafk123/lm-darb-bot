@@ -2,7 +2,7 @@
 BM Recovery skill: مساعد استرجاع حسابات Meta Business Manager للكليان اللي شراو «The BM Recovery Blueprint».
 
 كيفاش خدام:
-  - الكليان (ماشي فـ ALLOWED_TELEGRAM_IDS / ALLOWED_NUMBERS) كيتفعلو بـ:  /bm الكود
+  - الكليان (ماشي أدمين) كيتفعلو بـ:  /bm الكود
     من بعد، كل ميساج ديالهم كيمشي لهاد الـ skill بوحدو.
   - الأدمين (اللي فـ ALLOWED) يقدر:
       /bm            يدخل لوضع BM (يجرب المساعد)، و /bm off باش يخرج منو
@@ -257,7 +257,7 @@ def _clients():
 
 
 def _raw(i):
-    """«tg:123» / «wa:2126...» -> «123» / «2126...» (باش نقارنو مع BM_CLIENT_IDS)."""
+    """«wa:2126...» -> «2126...» (باش نقارنو مع BM_CLIENT_IDS)."""
     return str(i).split(":", 1)[-1].lstrip("+")
 
 
@@ -631,10 +631,10 @@ def _cmd(text):
 
 def handle(ch, ids, staff, inp, admin=False):
     """
-    ch: الشات (TelegramChat / WhatsAppChat / BirdChat)
-    ids: الـ IDs ديال المرسل بالبادئة: «tg:ID» لتيليغرام، «wa:النمرة» و«wa:BSUID» لواتساب
+    ch: الشات (WhatsAppChat / BirdChat)
+    ids: الـ IDs ديال المرسل بالبادئة: «wa:النمرة» و«wa:BSUID»
     staff: واش هو من الفريق (فهاد البوت: نفس الشي بحال admin)
-    admin: واش من الفريق ديال BM (BM_TEAM_IDS، ولا LANG_ADMINS): غير هو اللي عندو كوموندات /bm_...
+    admin: واش من الفريق ديال BM (BM_TEAM_IDS، ولا ADMIN_WA): غير هو اللي عندو كوموندات /bm_...
     inp: {"text": str, "media": callable -> (bytes, mime, filename), "voice": callable -> (bytes, filename)}
     كيرجع True إلا هاد الـ skill هو اللي جاوب.
     """

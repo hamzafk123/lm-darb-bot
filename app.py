@@ -1,9 +1,10 @@
 """
-RedBall Store bot (واتساب + تيليغرام): الطلبات ديال المتجر والدعم المميز ديال BM Recovery.
+RedBall Store bot (واتساب فقط): الطلبات ديال المتجر والدعم المميز ديال BM Recovery.
 
   - shop.py: الطلبات من redball.si، الموافقة ديال الأدمين، والروابط ديال التحميل (كل رابط مرة وحدة).
   - bm_skill.py: المساعد ديال الكليان اللي شراو الباك 2، والفريق (handoff + /bm_reply).
-الأدمين (اللي كيتوصلو بالطلبات وكيوافقو): BM_TEAM_IDS، ولا LANG_ADMINS فتيليغرام إلا كان خاوي.
+الأدمين (اللي كيتوصلو بالطلبات وكيوافقو): BM_TEAM_IDS (wa:النمرة)، ولا ADMIN_WA إلا كان خاوي.
+واتساب ما كيخليش البوت يكتب لشي واحد ما كتب ليه فـ 24 ساعة: الميساج كيتحفظ (outbox) وكيوصل ملي يكتب.
 """
 import base64
 import hashlib
@@ -67,25 +68,7 @@ def norm_phone(n):
 ALLOWED_NUMBERS = {norm_phone(n) for n in re.split(r"[,;]+", os.environ.get("ALLOWED_NUMBERS", "")) if n.strip()}
 
 
-# تيليغرام: التوكن كتاخدو من @BotFather
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
-
-
-# الـ ID ديال الناس اللي عندهم الحق (كيبان ليك ملي تكتب /start للبوت)، مفرّقين بفاصلة
-ALLOWED_TELEGRAM_IDS = {i.strip() for i in os.environ.get("ALLOWED_TELEGRAM_IDS", "").split(",") if i.strip()}
-
-
-TELEGRAM_SECRET = os.environ.get("TELEGRAM_SECRET") or (
-    hashlib.sha256(TELEGRAM_TOKEN.encode()).hexdigest()[:40] if TELEGRAM_TOKEN else "")
-
-
 PUBLIC_URL = (os.environ.get("PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL", "")).rstrip("/")
-
-
-TG_API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
-
-
-TG_FILES = f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}"
 
 
 GRAPH = f"https://graph.facebook.com/{GRAPH_VERSION}"
@@ -229,6 +212,14 @@ def bird_read(mid):
         pass
 
 
+class WindowClosed(RuntimeError):
+    """واتساب ما كيخليش البوت يكتب لشي واحد ما كتب ليه حتى ميساج فـ 24 ساعة (Bird: 422 E15044)."""
+
+
+def _closed(r):
+    return r is not None and getattr(r, "status_code", 0) == 422 and "E15044" in (getattr(r, "text", "") or "")
+
+
 class BirdChat:
     def __init__(self, to, mid=""):
         self.to = to
@@ -240,7 +231,8 @@ class BirdChat:
 
     def text(self, body):
         for i in range(0, len(body), 4000):
-            bird_send(self.to, {"text": {"body": body[i:i + 4000]}})
+            if _closed(bird_send(self.to, {"text": {"body": body[i:i + 4000]}})):
+                raise WindowClosed(self.to)
 
     def document(self, data, filename):
         tok = base64.urlsafe_b64encode(os.urandom(18)).decode().rstrip("=")
@@ -249,6 +241,8 @@ class BirdChat:
             _bird_files.pop(k, None)
         _bird_files[tok] = (data, filename, now + 3600)
         r = bird_send(self.to, {"document": {"url": f"{PUBLIC_URL}/f/{tok}/{filename}", "filename": filename}})
+        if _closed(r):
+            raise WindowClosed(self.to)
         if not r.ok:
             self.text(f"❌ ما قدرتش نصيفط {filename}")
         return None
@@ -258,6 +252,8 @@ class BirdChat:
         name = img_kind(data)[0]
         _bird_files[tok] = (data, name, datetime.now().timestamp() + 3600)
         r = bird_send(self.to, {"image": {"url": f"{PUBLIC_URL}/f/{tok}/{name}", "caption": caption[:1000]}})
+        if _closed(r):
+            raise WindowClosed(self.to)
         if not r.ok:
             self.text("❌ ما قدرتش نصيفط التصويرة")
 
@@ -268,88 +264,8 @@ class BirdChat:
             self.text(f"{body}\n\n{label}:\n{url}")
 
 
-# ---------- تيليغرام ----------
-class TelegramChat:
-    def __init__(self, chat_id):
-        self.chat_id = chat_id
-        self.key = f"tg{chat_id}"
-
-    def text(self, body):
-        for i in range(0, len(body), 4000):  # تيليغرام كيقبل حتى 4096 حرف
-            r = requests.post(f"{TG_API}/sendMessage", json={
-                "chat_id": self.chat_id, "text": body[i:i + 4000]}, timeout=30)
-            log_event(f"send {r.status_code} {body[i:i + 60]!r} {'' if r.ok else r.text[:150]}")
-            if not r.ok:
-                app.logger.error("telegram sendMessage %s: %s", r.status_code, r.text)
-
-    def document(self, data, filename):
-        r = requests.post(f"{TG_API}/sendDocument", data={"chat_id": self.chat_id}, files={
-            "document": (filename, data, file_mime(filename))},
-            timeout=60)
-        r.raise_for_status()
-        return ((r.json().get("result") or {}).get("document") or {}).get("file_id")
-
-
-def _tg_button(self, body, label, url):
-    r = requests.post(f"{TG_API}/sendMessage", json={
-        "chat_id": self.chat_id, "text": body,
-        "reply_markup": {"inline_keyboard": [[{"text": label, "url": url}]]}}, timeout=30)
-    log_event(f"send {r.status_code} {body[:60]!r}")
-
-
-TelegramChat.button = _tg_button
-
-
 def img_kind(data):
     return ("image.jpg", "image/jpeg") if data[:3] == b"\xff\xd8\xff" else ("image.png", "image/png")
-
-
-def _tg_photo(self, data, caption=""):
-    r = requests.post(f"{TG_API}/sendPhoto", data={"chat_id": self.chat_id, "caption": caption[:1000]},
-                      files={"photo": (*img_kind(data)[:1], data, img_kind(data)[1])}, timeout=60)
-    log_event(f"send photo {r.status_code} {'' if r.ok else r.text[:150]}")
-    r.raise_for_status()
-
-
-TelegramChat.photo = _tg_photo
-
-
-def _tg_typing(self):
-    """كيبين "كيكتب..." فتيليغرام دغيا باش تعرف البوت خدام."""
-    try:
-        requests.post(f"{TG_API}/sendChatAction", json={"chat_id": self.chat_id, "action": "typing"}, timeout=5)
-    except Exception:  # noqa: BLE001
-        pass
-
-
-TelegramChat.typing = _tg_typing
-
-
-def tg_download(file_id):
-    r = requests.get(f"{TG_API}/getFile", params={"file_id": file_id}, timeout=30)
-    r.raise_for_status()
-    path = r.json()["result"]["file_path"]
-    f = requests.get(f"{TG_FILES}/{path}", timeout=60)
-    f.raise_for_status()
-    return f.content
-
-
-def tg_set_webhook():
-    if not (TELEGRAM_TOKEN and PUBLIC_URL):
-        return "ناقص TELEGRAM_TOKEN ولا PUBLIC_URL"
-    r = requests.post(f"{TG_API}/setWebhook", json={
-        "url": f"{PUBLIC_URL}/telegram", "secret_token": TELEGRAM_SECRET,
-        "allowed_updates": ["message"]}, timeout=30)
-    return r.text
-
-
-def tg_webhook_info():
-    """حالة الويبهوك (بلا التوكن): واش مربوط، شحال من ميساج كيتسنى، وآخر غلطة."""
-    if not TELEGRAM_TOKEN:
-        return {"error": "ناقص TELEGRAM_TOKEN"}
-    info = requests.get(f"{TG_API}/getWebhookInfo", timeout=30).json().get("result", {})
-    return {k: info.get(k) for k in ("url", "pending_update_count", "last_error_date",
-                                     "last_error_message", "ip_address")}
 
 
 # ---------- الذاكرة (kv): الداتا بيز إلا كانت، ولا الرام ----------
@@ -395,8 +311,10 @@ def kv_put(k, v):
         db_later(db.kv_set, k, v)
 
 
-# الأدمين الافتراضي (IDs ديال تيليغرام) إلا ما كانش BM_TEAM_IDS
-LANG_ADMINS = {i.strip().lstrip("+") for i in os.environ.get("LANG_ADMINS", "1028612318").split(",") if i.strip()}
+# الأدمين الافتراضي فواتساب إلا ما كانش BM_TEAM_IDS: النمرة اللي كيتوصل فيها بالطلبات.
+ADMIN_WA = [norm_phone(n) for n in re.split(r"[,;]+", os.environ.get("ADMIN_WA", "212628595072")) if n.strip()]
+# حسابات واتساب ديال الأدمين اللي كيبانو بلا نمرة (BSUID بحال MA.123...): كيتعرفو كأدمين، والإشعارات كتمشي للنمرة.
+ADMIN_ALIASES = {x.strip() for x in re.split(r"[,;]+", os.environ.get("ADMIN_ALIASES", "MA.29238830109118776")) if x.strip()}
 
 
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
@@ -422,32 +340,86 @@ def transcribe(data, filename="voice.ogg"):
 
 
 # ---------- BM Recovery skill (bm_skill.py) ----------
-BM_HINT = ("\n\n🛟 شريتي The BM Recovery Blueprint؟ صيفط: /bm الكود ديالك" if bm_skill.BM_ENABLED else "")
 
 
-# الفريق ديال BM: كيتوصل بالكليان وكيجاوبهم. BM_TEAM_IDS = «tg:ID» ولا «wa:النمرة»، مفرقين بفاصلة.
-# إلا كان خاوي: الأدمين (LANG_ADMINS) فتيليغرام. هوما بوحدهم اللي عندهم الكوموندات.
+# الفريق ديال BM: كيتوصل بالطلبات والكليان وكيجاوبهم. BM_TEAM_IDS = «wa:النمرة»، مفرقين بفاصلة.
+# إلا كان خاوي: ADMIN_WA. هوما بوحدهم اللي عندهم الكوموندات. (أي «tg:...» قديم كيتجاهل: ما بقاش تيليغرام.)
 BM_TEAM_IDS = [x.strip() for x in re.split(r"[,;]+", os.environ.get("BM_TEAM_IDS", "")) if x.strip()]
 
 
 def bm_team_targets():
-    if BM_TEAM_IDS:
-        return BM_TEAM_IDS
-    return [f"tg:{i}" for i in sorted(LANG_ADMINS)] if TELEGRAM_TOKEN else [f"wa:{i}" for i in sorted(LANG_ADMINS)]
+    wa = []
+    for t in BM_TEAM_IDS:
+        kind, _, to = t.partition(":")
+        if not to:
+            kind, to = "wa", kind
+        if kind == "wa" and to:
+            wa.append(f"wa:{norm_phone(to)}")
+    return wa or [f"wa:{n}" for n in ADMIN_WA]
 
 
-BM_ADMINS = {t.split(":", 1)[-1].lstrip("+") for t in bm_team_targets()}
+BM_ADMINS = {t.split(":", 1)[-1] for t in bm_team_targets()} | ADMIN_ALIASES
 
 
-def _bm_chat_for(target):
-    kind, _, to = target.partition(":")
-    if not to:
-        kind, to = ("tg" if TELEGRAM_TOKEN else "wa"), kind
-    if kind == "tg":
-        return TelegramChat(int(to) if to.lstrip("-").isdigit() else to)
+def _wa_chat(to):
+    to = str(to)
     if BIRD_API_KEY:
         return BirdChat("+" + to if to.isdigit() else to)
     return WhatsAppChat(to.lstrip("+"))
+
+
+def _bm_chat_for(target):
+    return _wa_chat(target.partition(":")[2] or target)
+
+
+# ---------- outbox: واتساب كيسد الشات من بعد 24 ساعة بلا ميساج من الشخص ----------
+OUTBOX_MAX = 30
+OUTBOX_MEDIA_MAX = 1_500_000
+
+
+def _outbox_key(to):
+    return f"outbox:{norm_phone(str(to).split(':', 1)[-1])}"
+
+
+def outbox_add(to, text, media=None):
+    item = {"t": text, "at": f"{datetime.now():%d/%m %H:%M}"}
+    if media and len(media[0]) <= OUTBOX_MEDIA_MAX:
+        item.update(m=base64.b64encode(media[0]).decode(), mime=media[1], fn=media[2])
+    elif media:
+        item["t"] += "\n📎 (كان معاه ملف كبير بزاف، طلبو من المرسل عاوتاني)"
+    q = list(kv(_outbox_key(to), []) or [])
+    q.append(item)
+    kv_put(_outbox_key(to), q[-OUTBOX_MAX:])
+    log_event(f"outbox +1 ...{str(to)[-4:]} ({len(q)})")
+
+
+def _send_media(ch, media, caption):
+    data, mime, fname = media
+    if (mime or "").startswith("image/") or data[:3] == b"\xff\xd8\xff" or data[:4] == b"\x89PNG":
+        ch.photo(data, caption)
+    else:
+        ch.document(data, fname or "fichier.pdf")
+
+
+def outbox_flush(ch, ids, admin=False):
+    """كيصيفط الميساجات اللي تحبسو حيت الشات كان مسدود. كيرجع شحال تصيفط."""
+    done = 0
+    for i in dict.fromkeys(x for x in ids if x):
+        key = _outbox_key(i)
+        q = list(kv(key, []) or [])
+        if not q:
+            continue
+        if admin and not done:
+            ch.text(f"📬 وصلو {len(q)} ميساج ملي كان الشات مسدود (واتساب كيسدو من بعد 24 ساعة بلا ميساج منك):")
+        while q:
+            it = q[0]
+            ch.text((f"🕓 {it['at']}\n" if admin else "") + it["t"])
+            if it.get("m"):
+                _send_media(ch, (base64.b64decode(it["m"]), it.get("mime", ""), it.get("fn", "")), "📎 من الكليان")
+            q.pop(0)
+            kv_put(key, q)
+            done += 1
+    return done
 
 
 def bm_notify_team(text, media=None):
@@ -457,11 +429,10 @@ def bm_notify_team(text, media=None):
             ch = _bm_chat_for(t)
             ch.text(text)
             if media:
-                data, mime, fname = media
-                if (mime or "").startswith("image/") or data[:3] == b"\xff\xd8\xff" or data[:4] == b"\x89PNG":
-                    ch.photo(data, "📎 من الكليان")
-                else:
-                    ch.document(data, fname or "fichier.pdf")
+                _send_media(ch, media, "📎 من الكليان")
+            sent += 1
+        except WindowClosed:
+            outbox_add(t, text, media)  # كيوصل للأدمين ملي يكتب للبوت
             sent += 1
         except Exception:  # noqa: BLE001
             app.logger.exception("bm notify")
@@ -470,10 +441,15 @@ def bm_notify_team(text, media=None):
 
 
 def bm_send_to_client(route, text):
-    cls = {"TelegramChat": TelegramChat, "WhatsAppChat": WhatsAppChat, "BirdChat": BirdChat}.get(route.get("cls"))
+    cls = {"WhatsAppChat": WhatsAppChat, "BirdChat": BirdChat}.get(route.get("cls"))
     if not cls or not route.get("to"):
         raise ValueError("route")
-    cls(route["to"]).text(text)
+    try:
+        cls(route["to"]).text(text)
+    except WindowClosed:
+        outbox_add(route["to"], text)
+        bm_notify_team(f"⏳ الكليان {route['to']} ما كتبش للبوت فـ 24 ساعة، وواتساب ما كيخليناش نكتبو ليه.\n"
+                       "الميساج تحفظ وغادي يوصلو أوتوماتيكيا ملي يكتب أي حاجة. إلا عندك نمرتو، قول ليه يكتب للبوت.")
 
 
 def bm_route(ch, ids, staff, inp, admin=False):
@@ -493,21 +469,6 @@ def bm_route(ch, ids, staff, inp, admin=False):
         except Exception:  # noqa: BLE001
             pass
         return True
-
-
-def bm_input_tg(msg):
-    """الميساج ديال تيليغرام -> المدخل ديال bm_skill (التحميل كيتدار غير إلا احتاجيناه)."""
-    cap = msg.get("caption") or ""
-    if msg.get("voice") or msg.get("audio"):
-        a = msg.get("voice") or msg["audio"]
-        return {"voice": lambda: (tg_download(a["file_id"]), a.get("file_name") or "voice.ogg")}
-    if msg.get("photo"):
-        return {"text": cap, "media": lambda: (tg_download(msg["photo"][-1]["file_id"]), "image/jpeg", "photo.jpg")}
-    if msg.get("document"):
-        d = msg["document"]
-        return {"text": cap, "media": lambda: (tg_download(d["file_id"]), d.get("mime_type") or "",
-                                               d.get("file_name") or "")}
-    return {"text": msg.get("text") or ""}
 
 
 def bm_input_wa(msg, dl=None):
@@ -531,52 +492,8 @@ bm_skill.configure(kv=kv, kv_put=kv_put, claude=claude, log=log_event, transcrib
                    notify_team=bm_notify_team, send_to_client=bm_send_to_client)
 shop.configure(public_url=PUBLIC_URL, log=log_event)
 
-ADMIN_HELP = (bm_skill.ADMIN_HELP + "\n\n" + shop.SHOP_HELP
-              + "\n\n🗑️ /wipe_stock — مسح الداتا القديمة ديال الإنفونتير من Neon")
+ADMIN_HELP = bm_skill.ADMIN_HELP + "\n\n" + shop.SHOP_HELP
 BOT_WA = re.sub(r"\D", "", BIRD_FROM or "")
-
-
-# ---------- المسح ديال الداتا القديمة ديال المطعم (أدمين فقط، بجوج خطوات) ----------
-WIPE_WINDOW = 10 * 60
-
-
-def wipe_command(ch, text):
-    """/wipe_stock كيوري شنو غادي يتمسح، و /wipe_stock_yes (فـ 10 دقايق) كيمسح نهائيا."""
-    cmd = (text or "").strip().split()[0].split("@")[0].lower() if (text or "").strip() else ""
-    if cmd not in ("/wipe_stock", "/wipe_stock_yes"):
-        return False
-    if not db.enabled():
-        ch.text("ما كاينش DATABASE_URL: ما كاينة حتى داتا بيز نمسحو.")
-        return True
-    try:
-        if cmd == "/wipe_stock":
-            s = db.stock_summary()
-            if not s["tables"] and not s["keys"]:
-                ch.text("✅ ما بقات حتى داتا ديال الإنفونتير فـ Neon.")
-                return True
-            kv_put("wipe_pending", time.time())
-            tables = "\n".join(f"• {t}: {n} سطر" for t, n in s["tables"].items()) or "• ما كاين حتى جدول"
-            keys = "، ".join(s["keys"][:40]) + (" …" if len(s["keys"]) > 40 else "")
-            ch.text("🗑️ هادشي غادي يتمسح نهائيا من Neon (ما كيرجعش):\n" + tables
-                    + f"\n• {len(s['keys'])} مفتاح قديم: {keys or '—'}\n\n"
-                    "كيبقاو: الطلبات، الكليان، الروابط، والسر ديال Bird.\n"
-                    "باش تأكد، صيفط فـ 10 دقايق: /wipe_stock_yes")
-            return True
-        if time.time() - float(kv("wipe_pending", 0) or 0) > WIPE_WINDOW:
-            ch.text("صيفط /wipe_stock هو الأول باش تشوف شنو غادي يتمسح.")
-            return True
-        done = db.wipe_stock()
-        kv_put("wipe_pending", 0)
-        for k in done["keys"]:
-            _mem.pop(k, None)
-        log_event(f"wipe_stock {done['tables']} keys={len(done['keys'])}")
-        ch.text("✅ تمسحات الداتا ديال الإنفونتير من Neon:\n"
-                + ("\n".join(f"• {t}: {n} سطر (والجدول تحيد)" for t, n in done["tables"].items()) or "• ما كان حتى جدول")
-                + f"\n• {len(done['keys'])} مفتاح قديم")
-    except Exception as e:  # noqa: BLE001
-        app.logger.exception("wipe")
-        ch.text(f"❌ ما قدرتش نمسح: {str(e)[:200]}")
-    return True
 
 
 def handle_message(msg, chat_cls=None, dl=None):
@@ -592,34 +509,16 @@ def handle_message(msg, chat_cls=None, dl=None):
     admin = bool({norm_phone(phone) if phone else "", bsuid} & BM_ADMINS)
     wa_ids = [f"wa:{norm_phone(phone)}" if phone else "", f"wa:{bsuid}" if bsuid else ""]
     ch = chat_cls(sender)
-    if admin and msg.get("type") == "text" and wipe_command(ch, (msg.get("text") or {}).get("body", "")):
-        return
+    flushed = 0
+    try:  # الشات تحل دابا: نصيفطو اللي كان محبوس
+        flushed = outbox_flush(ch, wa_ids + ([f"wa:{n}" for n in ADMIN_WA] if admin else []), admin=admin)
+    except Exception:  # noqa: BLE001
+        app.logger.exception("outbox flush")
     if bm_route(ch, wa_ids, admin, bm_input_wa(msg, dl), admin=admin):
         return
-    if admin:
+    if admin and not flushed:
         ch.text(ADMIN_HELP)
 
-
-def handle_telegram(msg):
-    log_event(f"handle start {msg.get('message_id')}")
-    if not any(k in msg for k in ("text", "photo", "document", "voice", "audio")):
-        return  # ميساجات ديال السيستيم ما كنجاوبوش عليهم
-    chat_id = msg["chat"]["id"]
-    user_id = str(msg.get("from", {}).get("id", ""))
-    ch = TelegramChat(chat_id)
-    admin = user_id in BM_ADMINS
-    if admin and wipe_command(ch, msg.get("text", "")):
-        return
-    if bm_route(ch, [f"tg:{user_id}"] if user_id else [], admin, bm_input_tg(msg), admin=admin):
-        return
-    try:
-        if admin:
-            ch.text(ADMIN_HELP)
-        else:
-            ch.text("👋 مرحباً بك في RedBall Store.\nللطلبات والدعم راسلنا على واتساب"
-                    + (f": https://wa.me/{BOT_WA}" if BOT_WA else ".") + BM_HINT + f"\n\n(ID: {user_id})")
-    except Exception:  # noqa: BLE001
-        app.logger.exception("telegram reply")
 
 # ---------- Webhooks ----------
 # ---------- Webhook ----------
@@ -779,26 +678,6 @@ def dl_get(tok):
     return dl_landing(tok)
 
 
-@app.post("/telegram")
-def telegram_incoming():
-    if not TELEGRAM_TOKEN or request.headers.get("X-Telegram-Bot-Api-Secret-Token") != TELEGRAM_SECRET:
-        app.logger.warning("telegram webhook: secret mismatch")
-        log_event("incoming REJECTED (secret)")
-        return "forbidden", 403
-    upd = request.get_json(silent=True) or {}
-    msg = upd.get("message")
-    log_event(f"incoming update {upd.get('update_id')} keys={list((msg or {}).keys())[:8]}")
-    if msg:
-        with _lock:
-            key = f"tg{upd.get('update_id')}"
-            if key in _seen_ids:
-                return "ok", 200
-            _seen_ids.add(key)
-        threading.Thread(target=handle_telegram, args=(msg,), daemon=True,
-                         name=f"tg-{upd.get('update_id')}").start()
-    return "ok", 200
-
-
 ADMIN_KEY = os.environ.get("ADMIN_KEY", "")
 
 
@@ -816,28 +695,14 @@ def admin_only(fn):
     return wrapper
 
 
-@app.get("/telegram/setup")
+@app.get("/status")
 @admin_only
-def telegram_setup():
-    return tg_set_webhook()
-
-
-@app.get("/telegram/status")
-@admin_only
-def telegram_status():
-    info = tg_webhook_info()
-    info["expected_url"] = f"{PUBLIC_URL}/telegram"
-    info["allowed_ids"] = len(ALLOWED_TELEGRAM_IDS)
-    try:
-        info["bot_username"] = requests.get(f"{TG_API}/getMe", timeout=30).json().get("result", {}).get("username")
-    except Exception as e:  # noqa: BLE001
-        info["bot_username"] = f"error {e}"
-    info["events"] = _events
+def status():
     frames = sys._current_frames()
-    info["stuck"] = {t.name: traceback.format_stack(frames[t.ident])[-4:]
-                     for t in threading.enumerate() if t.name.startswith("tg-") and t.ident in frames}
-    info["started"] = _started
-    return info
+    return {"started": _started, "events": _events,
+            "busy": {t.name: traceback.format_stack(frames[t.ident])[-4:]
+                     for t in threading.enumerate() if t is not threading.main_thread() and t.ident in frames
+                     and t.name.startswith("Thread-")}}
 
 
 PRIVACY_HTML = """<!doctype html><html lang="fr"><meta charset="utf-8">
@@ -849,10 +714,10 @@ PRIVACY_HTML = """<!doctype html><html lang="fr"><meta charset="utf-8">
 <body style="font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px;line-height:1.6">
 <h1>Politique de confidentialité - Ad Spy</h1>
 <p>Dernière mise à jour : 15 décembre 2026</p>
-<p>L'assistant WhatsApp et Telegram d'Ad Spy (<a href="/">accueil</a>) traite les commandes et le support des produits
+<p>L'assistant WhatsApp d'Ad Spy (<a href="/">accueil</a>) traite les commandes et le support des produits
 numériques de RedBall Store (redball.si).</p>
 <h2>Données traitées</h2>
-<ul><li>Le numéro de téléphone ou l'identifiant Telegram des clients qui nous écrivent, pour leur répondre.</li>
+<ul><li>Le numéro de téléphone des clients qui nous écrivent, pour leur répondre.</li>
 <li>Les messages, captures d'écran et fichiers envoyés : détails de commande, preuve de paiement et, pour le support,
 les informations sur le compte publicitaire concerné.</li></ul>
 <h2>Utilisation</h2>
@@ -949,9 +814,9 @@ def robots():
 
 SITE_HTML = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Ad Spy - Assistant WhatsApp &amp; Telegram</title>
+<title>Ad Spy - Assistant WhatsApp</title>
 <meta name="description" content="Ad Spy : assistant WhatsApp pour les commandes et le support des produits numériques RedBall Store.">
-<meta property="og:title" content="Ad Spy - Assistant WhatsApp & Telegram">
+<meta property="og:title" content="Ad Spy - Assistant WhatsApp">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://lm-darb-bot.onrender.com/">
 <style>
@@ -965,7 +830,7 @@ main{max-width:860px;margin:0 auto;padding:32px 20px}
 .btn{display:inline-block;background:#25D366;color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:600}
 footer{text-align:center;padding:28px 20px;color:#6b7280;font-size:.9rem}a{color:#2563eb}
 </style></head><body>
-<header><h1>Ad Spy</h1><p>Assistant intelligent sur WhatsApp et Telegram</p></header>
+<header><h1>Ad Spy</h1><p>Assistant intelligent sur WhatsApp</p></header>
 <main>
 <p>Ad Spy gère l'assistant WhatsApp de <a href="https://redball.si">RedBall Store</a>, une boutique de produits
 numériques. L'assistant confirme les commandes, envoie les produits achetés et accompagne les clients du support premium.</p>
@@ -995,7 +860,6 @@ def health():
     lines = ["RedBall bot خدام ✅"]
     if not ANTHROPIC_API_KEY:
         lines.append("ناقص: ANTHROPIC_API_KEY")
-    lines.append("Telegram: " + ("✅" if TELEGRAM_TOKEN else "❌ ناقص TELEGRAM_TOKEN"))
     wa_missing = [k for k, v in {"WHATSAPP_TOKEN": WHATSAPP_TOKEN, "PHONE_NUMBER_ID": PHONE_NUMBER_ID,
                                   "VERIFY_TOKEN": VERIFY_TOKEN}.items() if not v]
     if len(wa_missing) < 3:  # Meta مباشرة: غير إلا كان شي واحد مدخّل
@@ -1008,15 +872,6 @@ def health():
     lines.append("الفيشيات: " + ", ".join(f"#{p}{'✅' if p in files else '❌'}" for p in shop.PRODUCTS))
     lines.append("Mémoire: " + ("✅" if db.enabled() else "❌ ناقص DATABASE_URL (الطلبات والكليان كيتمسحو ملي السيرفر يعاود يبدا)"))
     return "<br>".join(lines)
-
-# كنربطو الويبهوك ديال تيليغرام أوتوماتيكيا ملي السيرفر كيبدا
-def _auto_webhook():
-    try:
-        if tg_webhook_info().get("url") != f"{PUBLIC_URL}/telegram":
-            app.logger.info(tg_set_webhook())
-    except Exception:  # noqa: BLE001
-        app.logger.exception("telegram auto webhook")
-
 
 # Render الفابور كيعس السيرفر من بعد 15 دقيقة بلا زيارات، وكياخد ~50 ثانية باش يفيق.
 # كنزورو راسنا كل 10 دقايق باش يبقى فايق (750 ساعة فابور فالشهر كيكفيو لسيرفيس واحد).
@@ -1034,10 +889,6 @@ def _keep_awake():
 
 if KEEP_AWAKE and PUBLIC_URL:
     threading.Timer(10, lambda: threading.Thread(target=_keep_awake, daemon=True).start()).start()
-
-if TELEGRAM_TOKEN and PUBLIC_URL:
-    # كنبداو من بعد 5 ثواني باش ما نخدموش ثريد وسط الـ import ديال الموديل
-    threading.Timer(5, _auto_webhook).start()
 
 
 if __name__ == "__main__":
