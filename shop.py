@@ -355,6 +355,13 @@ def reject(oid, reason=""):
         return f"ما لقيتش الطلب {oid}."
     o["status"] = "rejected"
     _save_order(o)
+    # إلا كان هاد الطلب فعّل الدعم المميز (باك 2) وتأكد بالغلط، كنحيدوه: الدعم غير لللي خلص
+    clients = dict(_kv("bm_clients", {}) or {})
+    c = clients.get(o["uid"])
+    if c and c.get("via") == f"order:{oid}":
+        clients.pop(o["uid"])
+        _kv_put("bm_clients", clients)
+        _log(f"support revoked {oid}")
     try:
         sent = bm_skill._send_client(o["uid"], f"⚠️ لم نجد بعدُ التحويل الخاص بالطلب {oid}."
                                      + (f"\n{reason}" if reason else "")

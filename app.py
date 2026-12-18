@@ -444,6 +444,31 @@ def outbox_flush(ch, ids, admin=False):
     return done
 
 
+ADMIN_PING_EVERY = int(os.environ.get("ADMIN_PING_MINUTES", "120") or 120) * 60
+
+
+def admin_ping(target, text):
+    """الشات مع الأدمين مسدود (24 ساعة): كنصيفطو ليه template ديال Bird باش يعرف بلي كاين شي حاجة كتسناه.
+    الـ template كيجي من نمرة Bird، ماشي من نمرة البوت: الأدمين خاصو يكتب للبوت باش يوصلو الميساجات."""
+    to = target.partition(":")[2] or target
+    if not re.fullmatch(r"\d{8,15}", to or "") or not BIRD_API_KEY:
+        return
+    last = float(kv("admin_ping_at", 0) or 0)
+    if time.time() - last < ADMIN_PING_EVERY:
+        return
+    kv_put("admin_ping_at", time.time())
+    m = re.search(r"RB-[A-Z0-9]{4,10}", text or "")
+    ref = f"{m.group(0)} (new order)" if m else "new message"
+    bot = BIRD_FROM or "the bot"
+    try:
+        r = requests.post(f"{BIRD_API}/whatsapp/messages", headers=bird_headers(), timeout=30, json={
+            "to": "+" + to, "template": {"slug": "bird_order_confirmation", "language": "en",
+                                         "parameters": {"ref": ref, "amount": f"— open your chat with {bot} to read it"}}})
+        log_event(f"admin ping {r.status_code} {'' if r.ok else r.text[:200]}")
+    except Exception as e:  # noqa: BLE001
+        log_event(f"admin ping error {type(e).__name__}")
+
+
 def bm_notify_team(text, media=None, buttons=None):
     sent = 0
     for t in bm_team_targets():
@@ -460,6 +485,7 @@ def bm_notify_team(text, media=None, buttons=None):
             sent += 1
         except WindowClosed:
             outbox_add(t, text, media)  # كيوصل للأدمين ملي يكتب للبوت
+            admin_ping(t, text)  # تنبيه بـ template (كيوصل حتى والشات مسدود)
             sent += 1
         except Exception:  # noqa: BLE001
             app.logger.exception("bm notify")
