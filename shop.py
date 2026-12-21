@@ -31,6 +31,7 @@ PRODUCTS = {  # نفس الـ id اللي فالسيت
     "2": {"name": "الباك 1 · استرجع حسابك الإعلاني بنفسك", "file": "Pack-1-BM-Recovery-Blueprint-Darija-English.zip"},
     "3": {"name": "الباك 2 · فريقنا يتكفّل بحالتك", "file": "Pack-2-BM-Recovery-Premium-English-Arabic.zip",
           "bm": True},
+    "4": {"name": "Pack Factures & Devis · Auto-entrepreneur", "file": "Pack-Factures-Devis-Auto-Entrepreneur.zip"},
 }
 ORDER_RE = re.compile(r"\bRB-?([A-Z0-9]{4,10})\b", re.I)
 DRIVE_ID_RE = re.compile(r"(?:/d/|[?&]id=|^)([A-Za-z0-9_-]{20,})")
