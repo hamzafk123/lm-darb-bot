@@ -12,6 +12,7 @@ import json
 import os
 import re
 import threading
+import time
 import unicodedata
 from datetime import datetime
 
@@ -26,6 +27,9 @@ PHONE_NUMBER_ID = os.environ.get("PHONE_NUMBER_ID", "")
 VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
+# إلا كان GEMINI_API_KEY، البوت كيخدم بـ Gemini (فابور). إلا ما كانش، كيخدم بـ Claude.
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 GRAPH_VERSION = os.environ.get("GRAPH_VERSION", "v21.0")
 # النمر اللي عندهم الحق يستعملو البوت، مفرّقين بفاصلة، بلا + (مثلاً 2126XXXXXXXX)
 ALLOWED_NUMBERS = {n.strip().lstrip("+") for n in os.environ.get("ALLOWED_NUMBERS", "").split(",") if n.strip()}
@@ -128,12 +132,48 @@ def sheet_as_text(path, max_rows=300):
     return "\n".join(out)
 
 
-# ---------- Claude ----------
-def ask_json(content, max_tokens=4000):
+# ---------- الذكاء الاصطناعي (Gemini ولا Claude) ----------
+def ask_claude(content, max_tokens=4000):
     msg = claude.messages.create(model=CLAUDE_MODEL, max_tokens=max_tokens,
                                  messages=[{"role": "user", "content": content}])
-    text = "".join(b.text for b in msg.content if b.type == "text")
+    return "".join(b.text for b in msg.content if b.type == "text")
+
+
+def ask_gemini(content):
+    parts = []
+    for c in content:
+        if c["type"] == "image":
+            parts.append({"inlineData": {"mimeType": c["source"]["media_type"], "data": c["source"]["data"]}})
+        else:
+            parts.append({"text": c["text"]})
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    for attempt in range(3):
+        # المفتاح فـ header ماشي فالرابط، باش ما يبانش فرسائل الخطأ
+        r = requests.post(url, headers={"x-goog-api-key": GEMINI_API_KEY}, json={
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"responseMimeType": "application/json"},
+        }, timeout=120)
+        if r.status_code not in (429, 500, 503) or attempt == 2:
+            break
+        time.sleep(5 * (attempt + 1))
+    if r.status_code == 429:
+        raise RuntimeError("سالا الحد الفابور ديال Gemini. تسنى شوية وعاود صيفط التصويرة.")
+    if not r.ok:
+        try:
+            detail = r.json()["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            detail = ""
+        raise RuntimeError(f"Gemini {r.status_code}: {detail[:300]}")
+    candidates = r.json().get("candidates") or [{}]
+    return "".join(p.get("text", "") for p in candidates[0].get("content", {}).get("parts", [])
+                   if not p.get("thought"))
+
+
+def ask_json(content):
+    text = ask_gemini(content) if GEMINI_API_KEY else ask_claude(content)
     m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        raise RuntimeError("ما قدرتش نقرا الجواب. عاود صيفط التصويرة.")
     return json.loads(m.group(0))
 
 
@@ -323,7 +363,8 @@ def incoming():
 @app.get("/")
 def health():
     missing = [k for k, v in {"WHATSAPP_TOKEN": WHATSAPP_TOKEN, "PHONE_NUMBER_ID": PHONE_NUMBER_ID,
-                               "VERIFY_TOKEN": VERIFY_TOKEN, "ANTHROPIC_API_KEY": ANTHROPIC_API_KEY}.items() if not v]
+                               "VERIFY_TOKEN": VERIFY_TOKEN,
+                               "GEMINI_API_KEY": GEMINI_API_KEY or ANTHROPIC_API_KEY}.items() if not v]
     if missing:
         return "LM DARB bot خدام ✅ ولكن ناقصين: " + ", ".join(missing)
     return "LM DARB bot خدام ✅"

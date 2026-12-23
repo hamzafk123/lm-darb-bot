@@ -12,6 +12,8 @@ services:
         sync: false
       - key: VERIFY_TOKEN
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
       - key: ALLOWED_NUMBERS

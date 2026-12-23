@@ -12,7 +12,9 @@
 ## Environment (Render)
 | المتغير | منين تجيبو |
 |---|---|
-| `ANTHROPIC_API_KEY` | console.anthropic.com ← API Keys |
+| `GEMINI_API_KEY` | **فابور**: aistudio.google.com ← Get API key |
+| `ANTHROPIC_API_KEY` | بالخلاص، اختياري: console.anthropic.com ← API Keys. كيخدم غير إلا ما كانش `GEMINI_API_KEY` |
+| `GEMINI_MODEL` | اختياري، الافتراضي `gemini-flash-latest` |
 | `WHATSAPP_TOKEN` | Meta ← WhatsApp ← API Setup (ديرو permanent token من System User) |
 | `PHONE_NUMBER_ID` | Meta ← WhatsApp ← API Setup |
 | `VERIFY_TOKEN` | كلمة سرية تختارها انت |
