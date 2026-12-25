@@ -312,6 +312,9 @@ def test_whatsapp_client_flow(env, monkeypatch):
         def document(self, data, fn):
             out.append(("doc", fn))
 
+        def choices(self, body, options):
+            self.text(body)
+
         def typing(self):
             pass
 

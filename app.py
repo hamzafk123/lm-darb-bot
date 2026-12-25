@@ -931,6 +931,7 @@ def health():
     lines.append("الأدمين: " + (", ".join(bm_team_targets()) or "❌ ما كاين حتى واحد (BM_TEAM_IDS)"))
     files = shop._files()
     lines.append("الفيشيات: " + ", ".join(f"#{p}{'✅' if p in files else '❌'}" for p in shop.PRODUCTS))
+    lines.append("التجربة (demo): " + ("✅" if shop.demo.DEMO_ENABLED else "❌"))
     lines.append("Mémoire: " + ("✅" if db.enabled() else "❌ ناقص DATABASE_URL (الطلبات والكليان كيتمسحو ملي السيرفر يعاود يبدا)"))
     return "<br>".join(lines)
 

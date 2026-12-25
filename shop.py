@@ -22,6 +22,7 @@ from datetime import datetime
 import requests
 
 import bm_skill
+import demo
 
 SHOP_ENABLED = os.environ.get("SHOP_ENABLED", "1") != "0"
 LINK_HOURS = int(os.environ.get("SHOP_LINK_HOURS", "72") or 72)
@@ -289,6 +290,9 @@ def _forward(ch, uid, inp):
     now = time.time()
     if now - float(_kv(f"shop_ack:{uid}", 0) or 0) > ACK_EVERY:
         _kv_put(f"shop_ack:{uid}", now)
+        if demo.DEMO_ENABLED and not last:  # نمرة جديدة (بلا طلب من قبل): كنعرضو عليها تجربة البوت
+            demo.intro(ch, uid, text, SHOP_NAME)
+            return ok
         _say(ch, f"👋 مرحباً بك في {SHOP_NAME}! وصلت رسالتك، وسيرد عليك فريقنا هنا في أقرب وقت.\n"
                  "🛒 للطلب: اختر المنتج من redball.si، وبعد الدفع أرسل لنا لقطة شاشة التحويل هنا.")
     return ok
@@ -412,10 +416,10 @@ def files_text():
 # =====================================================================
 # المدخل
 # =====================================================================
-ADMIN_CMDS = ("/ok", "/no", "/link", "/orders", "/shop_file", "/shop_files", "/shop_help")
+ADMIN_CMDS = ("/demo", "/ok", "/no", "/link", "/orders", "/shop_file", "/shop_files", "/shop_help")
 SHOP_HELP = ("🛒 RedBall (أدمين):\n/orders — الطلبات اللي كتسنى\nok RB-X (ولا بوطونة «✅ تأكيد») — أكد الدفع وصيفط الروابط\n"
              "no RB-X [السبب] — ما لقيتيش التحويل\nlink RB-X — رابط جديد\n"
-             "/shop_file ID رابط_درايف — اربط فيشي بمنتج\n/shop_files — شوف الفيشيات")
+             "/shop_file ID رابط_درايف — اربط فيشي بمنتج\n/shop_files — شوف الفيشيات\n/demo — جرب البوت بحال الكليان (stop باش تخرج)")
 
 
 def _admin(ch, text):
@@ -460,7 +464,9 @@ def handle(ch, ids, staff, inp, admin=False):
         return False
     text = inp.get("text") or ""
     if staff:
-        return bool(admin) and _admin(ch, text)
+        if not admin:
+            return False
+        return _admin(ch, text) or demo.handle(ch, "staff:" + (ids[0] if ids else ch.key), inp, staff=True)
     wa = [i for i in ids if str(i).startswith("wa:")]
     if not wa:
         return False  # المتجر غير فواتساب؛ تيليغرام كيبقى بحال ما كان
@@ -473,5 +479,9 @@ def handle(ch, ids, staff, inp, admin=False):
         return False  # كليان ديال الدعم المميز: bm_skill كيتكلف
     if text.strip().lower().startswith("/bm"):
         return False  # التفعيل بالكود
+    last = _order(_kv(f"shop_last:{uid}", None) or "-")
+    paying = bool(inp.get("media")) and bool(last) and last["status"] == "pending"  # السكرين ديال طلب حقيقي ما كيدخلش للتجربة
+    if not paying and demo.handle(ch, uid, inp):
+        return True
     _forward(ch, uid, inp)
     return True
