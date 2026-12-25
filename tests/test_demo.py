@@ -112,3 +112,12 @@ def test_buttons_fit_whatsapp_limits():
     labels = [v[1] for v in demo.INTRO.values()] + [t[k] for t in demo.T.values() for k in ("ok", "no", "lead", "exit")]
     assert all(len(x) <= 20 for x in labels)
     assert all(len(v[0]) < 1000 for v in demo.INTRO.values()) and set(demo.T["ar"]) == set(demo.T["fr"]) == set(demo.T["en"])
+
+
+def test_slash_demo_works_for_everyone_even_after_recent_ack(env):
+    say(601, "salam")
+    say(601, "/demo")
+    assert "Atlas Shop" in last_text(env, 601) and "بدأت التجربة" in last_text(env, 601)
+    env.claude.script = [text_msg("350 درهم")]
+    say(601, "أريد حقيبة جلدية")
+    assert last_text(env, 601) == "350 درهم"

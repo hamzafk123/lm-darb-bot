@@ -4,7 +4,7 @@
   - نمرة جديدة كتكتب للبوت ← كيبان ليها اختيار «تجربة البوت». غير اللي ختارها كيجاوبو المساعد؛ الباقي بحال قبل.
   - التجربة على متجر خيالي (Atlas Shop): الأسئلة، الطلب، والتأكيد. ما كتقيسش الطلبات الحقيقية (RB-...) ولا كتخلص شي حاجة.
   - الدخول المباشر: كلمة demo / تجربة / essai، ولا رابط wa.me/النمرة?text=demo.
-  - الأدمين كيتوصل بإشعار ملي تبدا تجربة وملي شي واحد بغا بوت، ويقدر يجرب براسو بـ /demo.
+  - الأدمين كيتوصل بإشعار ملي تبدا تجربة وملي شي واحد بغا بوت، و/demo خدامة مع الجميع.
 """
 import os
 import random
@@ -250,9 +250,9 @@ def handle(ch, uid, inp, staff=False):
     word = text.lower().strip(" .!؟?«»\"")
     with bm_skill._lock_for(f"demo:{uid}"):
         s = _state(uid)
-        if word == "demo_start" or word in START_AR | START_FR | START_EN or (staff and word == "/demo"):
-            _start(ch, uid, _lang(uid) if word in ("demo_start", "/demo") else
-                   "ar" if word in START_AR else "fr" if word in START_FR else "en", staff)
+        if word == "demo_start" or word.lstrip("/") in START_AR | START_FR | START_EN:
+            _start(ch, uid, _lang(uid) if word in ("demo_start", "/demo") else  # /demo: اللغة ديالو (العربية هي الأصل)
+                   "ar" if word.lstrip("/") in START_AR else "fr" if word.lstrip("/") in START_FR else "en", staff)
             return True
         if word == "demo_lead":
             _lead(ch, uid, staff=staff)
